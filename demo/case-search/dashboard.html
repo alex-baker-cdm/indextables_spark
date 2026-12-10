@@ -74,7 +74,7 @@ function charts(rows) {
       ' · ' + (group.length - good.length) + ' errors / ' + group.length + ' probes');
     if (values.length < 2) continue;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 600 92');
+    svg.setAttribute('viewBox', '0 0 600 100');
     svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', group.at(-1).route + ' rolling p95 trend, oldest to newest');
     const ceiling = Math.max(1, Math.ceil(Math.max(...values)));
@@ -83,13 +83,14 @@ function charts(rows) {
     function chartNode(tag, attrs, text) {
       const node = document.createElementNS(svg.namespaceURI, tag);
       Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+      if (tag === 'text') node.setAttribute('font-size', '8');
       if (text) node.textContent = text;
       svg.append(node);
       return node;
     }
     chartNode('path', {d:'M 64 16 V 60 H 596', fill:'none', stroke:'currentColor'});
-    chartNode('text', {x:0,y:20}, ceiling + ' ms');
-    chartNode('text', {x:0,y:64}, '0 ms');
+    chartNode('text', {x:58,y:19,'text-anchor':'end'}, ceiling + ' ms');
+    chartNode('text', {x:58,y:63,'text-anchor':'end'}, '0 ms');
     const clock = ts => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
     chartNode('text', {x:64,y:81}, clock(first));
     chartNode('text', {x:330,y:81,'text-anchor':'middle'}, 'Time (UTC)');
