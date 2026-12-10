@@ -140,6 +140,7 @@ benchmark fixture.
 
 ```bash
 tar -czf case-search.tar.gz demo/case-search/{wide_payment_events,engines,case_search,scale_benchmark,build_emr_wide,benchmark_emr_wide,wide_event_metrics}.py \
+    demo/case-search/{agent_state,dashboard,delivery,live_release,watcher}.py \
     demo/case-search/WideMetrics.java demo/support-search/sources.py
 aws s3 cp case-search.tar.gz "$base/artifacts/case-search.tar.gz"
 aws s3 cp demo/case-search/run-emr-wide.sh "$base/artifacts/run-emr-wide.sh"
@@ -184,6 +185,8 @@ jar=https://maven-central.storage-download.googleapis.com/maven2/io/indextables/
 curl -fLo "$work/indextables.jar" "$jar"
 git archive --format=tar.gz -o "$work/case-search.tar.gz" HEAD \
   demo/case-search/case_search.py demo/case-search/engines.py \
+  demo/case-search/agent_state.py demo/case-search/dashboard.py demo/case-search/delivery.py \
+  demo/case-search/live_release.py demo/case-search/watcher.py \
   demo/case-search/scale_benchmark.py demo/support-search/sources.py
 aws s3 cp "$work/" "$base/artifacts/" --recursive
 aws s3 cp demo/case-search/run-emr-scale.sh "$base/artifacts/run-emr-scale.sh"
