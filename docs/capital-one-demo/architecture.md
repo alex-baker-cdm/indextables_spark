@@ -5,12 +5,12 @@ Only synthetic events are used. Spark, not Devin, builds the index. The scale be
 ```mermaid
 %%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Arial', 'fontSize': '22px', 'lineColor': '#475569'}, 'block': {'padding': 36}}}%%
 block-beta
-    columns 5
-    prepare["STORE & PREPARE"]:2 investigate["INVESTIGATE"] verify["TEST & VERIFY"]:2
-    raw["S3: raw events"] index["S3: IndexTables<br/>companion"] search["Raw payment<br/>event search"] space:2
-    spark["Spark"] space:2 watch["Bot: C1 demo prep<br/>Watch times and errors"] decide["Decide:<br/>investigate or tune"]
-    space snow["Snowflake:<br/>daily summaries"] alert["Payment alert"] space pr["Open a pull request"]
-    space:3 rerun["Verify with a rerun"] space
+    columns 6
+    prepare["DATA"]:3 investigate["QUESTIONS"] verify["THE BOT: C1 DEMO PREP"]:2
+    space:2 index["S3: IndexTables<br/>companion"] search["Raw payment<br/>event search"] space:2
+    raw["S3: raw events"] spark["Spark"] space:2 watch["Watch query times<br/>and errors"] decide["Decide:<br/>investigate or tune"]
+    space:2 snow["Snowflake:<br/>daily summaries"] alert["Payment alert"] rerun["Verify with a rerun"] space
+    space config["System code<br/>or configuration"] space:3 pr["Open a pull request"]
 
     raw --> spark
     spark --> index
@@ -21,6 +21,8 @@ block-beta
     alert --> watch
     watch --> decide
     decide --> pr
+    pr -- "Proposed change" --> config
+    config --> spark
     pr --> rerun
     rerun -- "Results" --> watch
 
@@ -30,6 +32,6 @@ block-beta
     classDef agent fill:#ecfdf5,stroke:#047857,color:#103d30
     class prepare,investigate,verify heading
     class raw,index,snow data
-    class spark,search,alert compute
+    class spark,search,alert,config compute
     class watch,decide,pr,rerun agent
 ```
