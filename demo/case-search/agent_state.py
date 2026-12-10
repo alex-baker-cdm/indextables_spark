@@ -18,7 +18,13 @@ TABLES = {
         ("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("action", "VARCHAR"),
         ("reason", "VARCHAR"), ("link", "VARCHAR"),
     ),
+    "AGENT_FINDINGS": (
+        ("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("lead", "INTEGER"),
+        ("verdict", "VARCHAR"), ("summary", "VARCHAR"), ("session", "VARCHAR"), ("link", "VARCHAR"),
+        ("matches", "INTEGER"),
+    ),
     "AGENT_SNAPSHOTS": (("ts", "TIMESTAMP_TZ"), ("snapshot", "VARCHAR")),
+    "AGENT_REHEARSALS": (("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("rehearsal", "BOOLEAN")),
 }
 
 
@@ -41,6 +47,8 @@ class AgentState:
         if name not in self.created:
             columns = ", ".join(f"{'ROW_COUNT' if k == 'rows' else k} {t}" for k, t in TABLES[name])
             self.snow.execute(f"CREATE TABLE IF NOT EXISTS {table} (dataset VARCHAR, {columns})")
+            if name == "AGENT_FINDINGS":
+                self.snow.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS matches INTEGER")
             self.created.add(name)
         return table
 
@@ -62,7 +70,7 @@ class AgentState:
 
     @staticmethod
     def values(name, record):
-        return [("TIMESTAMP_TZ", datetime.fromisoformat(record[key])) if kind == "TIMESTAMP_TZ"
+        return [("TIMESTAMP_TZ", datetime.fromisoformat(record[key])) if kind == "TIMESTAMP_TZ" and record.get(key)
                 else record.get(key) for key, kind in TABLES[name]]
 
     def recent(self, name, limit=2000):
@@ -111,8 +119,7 @@ class AgentState:
             if self.snow:
                 table = self.table("QUERY_TELEMETRY")
                 rows = [(self.source, *self.values("QUERY_TELEMETRY", record)) for record in self.pending]
-                with self.snow.conn.cursor() as cursor:
-                    cursor.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                self.snow.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             else:
                 for record in self.pending:
                     self.write("QUERY_TELEMETRY", record)
@@ -133,7 +140,19 @@ class AgentState:
         path.write_text(json.dumps(event, indent=2) + "\n")
         return event
 
-    def decide(self, ident, action, reason, link):
+    def mark_rehearsal(self, event_id, ts=None):
+        self.write("AGENT_REHEARSALS", {"ts": ts, "event_id": event_id, "rehearsal": True})
+
+    def rehearsals(self):
+        if not self.snow:
+            return self.recent("AGENT_REHEARSALS")
+        rows = self.snow.execute(
+            f"SELECT ts, event_id, rehearsal FROM {self.table('AGENT_REHEARSALS')} WHERE dataset = ?",
+            (self.source,))
+        return [{"ts": ts.isoformat() if ts else None, "event_id": ident, "rehearsal": rehearsed}
+                for ts, ident, rehearsed in rows]
+
+    def require_event(self, ident):
         if len(ident) != 16 or any(c not in "0123456789abcdef" for c in ident):
             raise ValueError("Use the event ID printed by the watcher.")
         exists = (self.work / "events" / f"{ident}.json").is_file()
@@ -142,6 +161,25 @@ class AgentState:
                                             (self.source, ident)))
         if not exists:
             raise ValueError("No such event in this workspace.")
+
+    def decide(self, ident, action, reason, link, sessions=()):
+        self.require_event(ident)
+        if isinstance(link, list) or sessions:
+            links = (link or []) if isinstance(link, list) or not link else [link]
+            link = json.dumps({"links": links, "sessions": list(sessions)})
         record = {"ts": utc_now(), "event_id": ident, "action": action, "reason": reason, "link": link}
         self.write("AGENT_DECISIONS", record)
+        return record
+
+    def finding(self, ident, lead, verdict, summary, session, link=None, matches=None):
+        self.require_event(ident)
+        if lead not in (1, 2, 3) or verdict not in {"confirmed", "ruled_out"}:
+            raise ValueError("Use lead 1, 2, or 3 and verdict confirmed or ruled_out.")
+        if not summary.strip() or not session.startswith("https://") or (link and not link.startswith("https://")):
+            raise ValueError("Give a summary and HTTPS evidence URLs.")
+        if matches is not None and matches < 0:
+            raise ValueError("Match count cannot be negative.")
+        record = {"ts": utc_now(), "event_id": ident, "lead": lead, "verdict": verdict,
+                  "summary": summary, "session": session, "link": link, "matches": matches}
+        self.write("AGENT_FINDINGS", record)
         return record

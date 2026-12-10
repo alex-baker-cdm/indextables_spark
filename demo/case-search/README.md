@@ -67,6 +67,8 @@ python case_search.py decide EVENT_ID --action investigate --reason 'Evidence su
 python case_search.py --jar indextables.jar live --reset
 ```
 
+Reset clears the live release and hides that incident thread from the default dashboard without deleting its history. Use `live --reset --keep` after a real demo to reset the data while keeping that thread visible. Use **Show rehearsals** to review hidden threads and steps.
+
 The January 15 bank routing incident is **planted**. The live command registers a separate synthetic day and builds its companion with Spark before publishing summaries; reset restores the baseline without deleting S3 data. The January 14 synthetic timeout remains available. Neither is the IndexTables bug: the released 0.5.5 PARQUET_ONLY date filter gives different IDs from raw Parquet, while HYBRID is the control. Compare `watch --once --dry-run` with released and [PR #3](https://github.com/alex-baker-cdm/indextables_spark/pull/3) JARs, passing the commit as `--index-build` for the fixed JAR.
 
 Use `watch --dry-run` for rehearsal without sending webhook traffic. The loop reads the webhook URL and secret from SSM in `us-east-1`, under `/capone-demo/agent-webhook/`; it delivers a finding on first detection, at most once per six hours while active, and once on resolution. The [runbooks](runbooks/) describe what investigators should verify. A decision can also be written with `POST /api/decisions` and JSON `{"event_id":"…","action":"…","reason":"…","link":"https://…"}`, authenticated by the configured bearer token `DEMO_DECISION_TOKEN`.
@@ -74,6 +76,14 @@ Use `watch --dry-run` for rehearsal without sending webhook traffic. The loop re
 The private dashboard is served with `python case_search.py serve --port 8700`; in Snowflake mode it reads the shared Snowflake state, so it can run on a different host from the loop. Use the authenticated Devin App link rather than opening public EC2 ingress. On EC2 install the loop unit via `sudo bash deploy/install.sh` from this directory after staging the repo and dependencies at `/opt/capone-demo` and the service environment at `/etc/capone-demo.env`. The profile needs the demo S3 prefixes and SSM read for the webhook parameters. Tag the instance `project=capone-demo` and `shutdown-after=2026-12-11`; **stop it after the meeting**. A Linux on-demand t3.xlarge in us-east-1 at roughly $0.1664/hour is roughly $4/day continuously, plus EBS and service usage.
 
 ## Benchmark and rounds
+
+The meeting dashboard runs on EC2 as `capone-demo-dashboard.service`, bound to loopback only. From a laptop with the AWS CLI, the Session Manager plugin, and AWS sign-in authorized for this instance, keep this tunnel open:
+
+```sh
+aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'
+```
+
+Open [http://127.0.0.1:18711](http://127.0.0.1:18711). No Devin session or public inbound port is needed.
 
 ```sh
 python case_search.py bench --iterations 9 --output .local/benchmark.json

@@ -3,6 +3,8 @@ from collections import defaultdict
 from pathlib import Path
 
 from agent_state import utc_now
+from engines import parity_scope
+from live_release import incident_identity
 
 
 def aggregate_payments(rows):
@@ -25,6 +27,7 @@ def reconcile(summary, indexed):
 def tick(service, detect, p95, live_source):
     state = service.agent()
     events, errors, active, evaluated = [], [], [], set()
+    resolution = {}
 
     def raise_event(kind, severity, action, detail, identity):
         event = state.event(kind, severity, action, detail, identity)
@@ -43,13 +46,19 @@ def tick(service, detect, p95, live_source):
     summary = probe("summary", lambda: service.query("summary", query_type="probe_summary"))
     if summary is not None:
         evaluated.add("payment_failure_spike")
+        for day, product, service_name, attempted, failed, rate, latency in summary:
+            resolution["payment_failure_spike", (day, product, service_name)] = {
+                "day": day, "product": product, "service": service_name, "attempted": attempted,
+                "failed": failed, "failure_rate": rate, "p95_latency_ms": latency,
+            }
         for alert in detect(summary):
             if live_source and alert["day"] == live_source["day"]:
                 alert = {**alert, "planted": True, "release": live_source["release"]}
             elif alert["day"] == "2026-01-14" and alert["product"] == "card":
                 alert = {**alert, "planted": True}
             raise_event("payment_failure_spike", "warning", "investigate", alert,
-                        [alert["day"], alert["product"], alert["service"]])
+                        incident_identity(alert["day"], alert["product"], alert["service"],
+                                          live_source if alert.get("release") else None))
     mode = service.settings["index_mode"]
     variants = tuple(dict.fromkeys(((mode, service.settings["fastfields"]), ("text", "hybrid"),
                                     ("text", "parquet_only"))))
@@ -66,7 +75,7 @@ def tick(service, detect, p95, live_source):
         detail = {"route": label, "selected": selected, "parity": passed,
                   "index_rows": len(ids) if ids is not None else None,
                   "raw_rows": len(raw) if raw is not None else None,
-                  "query": "processor timeout · 2026-01-14 · card", "index_build": service.args.index_build}
+                  "query": parity_scope(state.source), "index_build": service.args.index_build}
         parity.append(detail)
         if raw is not None and ids is not None and not passed:
             raise_event("search_parity_mismatch", "critical" if selected else "warning", "open_bug",
@@ -82,6 +91,10 @@ def tick(service, detect, p95, live_source):
         if indexed is not None:
             evaluated.add("payment_reconciliation_mismatch")
             differences = reconcile(summary, indexed)
+            for day, product, *rest in summary:
+                resolution["payment_reconciliation_mismatch", (day, product)] = {
+                    "day": day, "product": product, "reconciles": True,
+                }
             for finding in differences:
                 raise_event("payment_reconciliation_mismatch", "critical", "investigate", finding,
                             [finding["day"], finding["product"]])
@@ -98,6 +111,10 @@ def tick(service, detect, p95, live_source):
             baseline = p95(prior[:-1])
             now = current[-1]
             threshold = max(1.5 * baseline, baseline + 100)
+            resolution["query_latency_regression", (state.config_hash, query_type)] = {
+                "route": now["route"], "latency_ms": now["latency_ms"], "baseline_p95_ms": baseline,
+                "threshold_ms": threshold, "previous_latency_ms": prior[-1],
+            }
             if now["latency_ms"] > threshold and prior[-1] > threshold:
                 raise_event("query_latency_regression", "warning", "run_optimization_round",
                             {"route": now["route"], "latency_ms": now["latency_ms"], "baseline_p95_ms": baseline,
@@ -109,7 +126,9 @@ def tick(service, detect, p95, live_source):
     if errors and recent_errors:
         raise_event("query_error_rate", "warning", "investigate",
                     {"rate": error_rate, "errors": errors}, "probe_errors")
-    evaluated.add("query_error_rate")
+    if latest and not errors and not failing:
+        evaluated.add("query_error_rate")
+        resolution["query_error_rate", ()] = {"rate": error_rate, "errors": errors, "probes": len(latest)}
     if len(latest) and all(row["status"] == "ok" for row in latest):
         evaluated.add("query_latency_regression")
     outcome = {"ts": utc_now(), "events": events, "parity": parity, "selected_route_blocked": blocked,
@@ -117,10 +136,16 @@ def tick(service, detect, p95, live_source):
                "planted_release": live_source, "index_build": service.args.index_build,
                "summaries": summary}
     if hasattr(service, "delivery") and service.delivery is not None:
-        service.delivery.update(active, evaluated)
+        service.delivery.update(active, evaluated, parity, resolution, summary_checked=summary is not None,
+                                active_release=live_source)
     journal = Path(__file__).with_name("history") / "rounds.jsonl"
-    outcome["rounds"] = [{key: round_[key] for key in ("candidate", "kept", "reason")}
-                         for round_ in map(json.loads, journal.read_text().splitlines())]
+    outcome["rounds"] = []
+    for round_ in map(json.loads, journal.read_text().splitlines()):
+        row = {key: round_[key] for key in ("candidate", "kept", "reason")}
+        route = {"optimized.yaml": "optimized", "snowflake-result-cache.yaml": "summary"}.get(row["candidate"], "indextables")
+        row["before_p95"], row["after_p95"] = (round_[side]["metrics"][route]["p95_ms"]
+                                               for side in ("before", "after"))
+        outcome["rounds"].append(row)
     state.write("AGENT_SNAPSHOTS", {"ts": outcome["ts"], "snapshot": json.dumps(outcome)})
     state.write_snapshot("latest.json", outcome)
     return outcome

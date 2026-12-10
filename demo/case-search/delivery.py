@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from agent_state import utc_now
-from engines import credentials
+from engines import credentials, parity_scope
 
 
 REPO = "https://github.com/alex-baker-cdm/indextables_spark"
@@ -32,13 +32,18 @@ class Delivery:
         self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
                                               cwd=Path(__file__).parent).strip()
 
-    def payload(self, event, resolved=False):
+    def payload(self, event, resolved=False, measurements=None):
         event_type, title, thresholds = TYPES[event["kind"]]
-        measurements = json.loads(event["detail"])
+        measurements = dict(measurements) if measurements is not None else json.loads(event["detail"])
         evidence = []
         if event_type == "route_parity_mismatch":
             title = (f"{measurements['route']}: {measurements['index_rows']} vs "
                      f"{measurements['raw_rows']} matching event IDs (IndexTables vs raw Parquet)")
+            scope = parity_scope(self.service.args.source)
+            measurements["query"] = scope
+            title += f" — {scope}"
+            if resolved and measurements.get("parity") is True:
+                title += "; identical ID sets"
             evidence.append({"label": "IndexTables timestamp-range fix", "url": f"{REPO}/pull/3"})
         if event_type == "summary_anomaly" and measurements.get("day") == "2026-01-14":
             evidence.append({"label": "January 14 investigation and replay", "url": f"{REPO}/pull/2"})
@@ -75,7 +80,7 @@ class Delivery:
         except OSError:
             return False
 
-    def update(self, events, evaluated):
+    def update(self, events, evaluated, parity=(), resolution=None, *, summary_checked=False, active_release=None):
         if not self.url and not self.dry_run:
             return
         filename = "delivery-dry-run.json" if self.dry_run else "delivery.json"
@@ -90,11 +95,41 @@ class Delivery:
                     active[ident] = {"event": event, "sent_at": now.isoformat()}
         for ident in active.keys() - current.keys():
             event = active[ident]["event"]
-            if event["kind"] in evaluated and self.send(self.payload(event, resolved=True)):
-                self.state.event("resolved", "info", "none", {"original": ident, "kind": event["kind"]},
+            if event["kind"] not in evaluated:
+                continue
+            measurements = self.resolution_measurements(event, parity, resolution or {}, summary_checked, active_release)
+            if measurements is None:
+                continue
+            payload = self.payload(event, resolved=True, measurements=measurements)
+            if self.send(payload):
+                detail = {"original": ident, "kind": event["kind"], "webhook_event_id": payload["event_id"],
+                          "measurements": payload["measurements"]}
+                self.state.event("resolved", "info", "none", detail,
                                  [ident, active[ident]["sent_at"]])
                 del active[ident]
         self.state.write_snapshot(filename, active)
+
+    def resolution_measurements(self, event, parity, resolution, summary_checked, active_release):
+        kind = event["kind"]
+        opening = json.loads(event["detail"])
+        if kind == "search_parity_mismatch":
+            return next((row for row in parity if row["route"] == opening["route"] and row["parity"]), None)
+        if kind == "query_latency_regression":
+            return next((row for (event_kind, identity), row in resolution.items()
+                         if event_kind == kind and self.state.find_event(kind, list(identity),
+                             event["severity"], event["action"], {})["id"] == event["id"]), None)
+        fields = {"payment_failure_spike": ("day", "product", "service"),
+                  "payment_reconciliation_mismatch": ("day", "product")}
+        identity = tuple(opening.get(key) for key in fields.get(kind, ()))
+        current = resolution.get((kind, identity))
+        if kind != "payment_failure_spike":
+            return current
+        if (current is None and summary_checked and not active_release and opening.get("planted")
+                and opening.get("release")):
+            return {"day": opening["day"], "product": opening["product"], "service": opening["service"],
+                    "attempted": 0, "failed": 0, "failure_rate": None, "p95_latency_ms": None,
+                    "summary_row_present": False, "planted": True, "cleared_by": "reset"}
+        return {**current, "planted": bool(opening.get("planted"))} if current is not None else None
 
     @staticmethod
     def historical_incident(event):

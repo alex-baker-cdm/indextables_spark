@@ -2,6 +2,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,11 +13,17 @@ import duckdb
 
 PHRASES = ("processor timeout", "retry queue", "gateway upgrade")
 DEFAULT_SOURCE = "s3://devin-capone-support-search-438468714515/payment-events/v1"
+PARITY_SCOPE = 'phrase "processor timeout", product card, ts in [2026-01-14, 2026-01-15), no LIMIT'
 SUMMARY_COLUMNS = "event_day, product, service, attempted, failed, failure_rate, p95_latency_ms"
 EXTENSION = "io.indextables.extensions.IndexTablesSparkExtensions"
 PROVIDER = "io.indextables.spark.core.IndexTables4SparkTableProvider"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "support-search"))
 from sources import snowflake_connect
+
+
+def parity_scope(source):
+    dataset_label = "2M-row S3 fixture" if source == DEFAULT_SOURCE else source
+    return f"{dataset_label}; {PARITY_SCOPE}"
 
 
 def source_uri(value):
@@ -173,16 +181,39 @@ class DuckSummaries:
 
 class SnowEngine:
     mode = "Snowflake"
+    idle_check_seconds = 300
 
     def __init__(self, result_cache=False):
         self.table = self.table_name("SNOWFLAKE_SUMMARY_TABLE")
+        self.result_cache = result_cache
+        self.lock = threading.RLock()
+        self.connect()
+
+    def connect(self):
         try:
             database, schema, _ = self.table.split(".")
             self.conn = snowflake_connect(database=database, schema=schema,
                                           role=os.getenv("SNOWFLAKE_ROLE", "DEMO_LOADER"))
-            self.execute(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if result_cache else 'FALSE'}")
+            self.run(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if self.result_cache else 'FALSE'}")
         except Exception as exc:
             self.raise_snow(exc)
+
+    def healthy(self):
+        if self.conn.is_closed():
+            return False
+        if time.monotonic() - self.used < self.idle_check_seconds:
+            return True
+        try:
+            self.run("SELECT 1")
+            return True
+        except Exception:
+            return False
+
+    def run(self, sql, params=()):
+        with self.conn.cursor() as cursor:
+            rows = cursor.execute(sql, params).fetchall()
+        self.used = time.monotonic()
+        return rows
 
     @staticmethod
     def raise_snow(exc):
@@ -198,11 +229,32 @@ class SnowEngine:
         return value
 
     def execute(self, sql, params=()):
+        with self.lock:
+            if not self.healthy():
+                self.reconnect()
+            try:
+                return self.run(sql, params)
+            except Exception as exc:
+                self.used = float("-inf")
+                if not sql.lstrip().upper().startswith("SELECT") or self.healthy():
+                    self.raise_snow(exc)
+            self.reconnect()
+            return self.run(sql, params)
+
+    def reconnect(self):
         try:
+            self.conn.close()
+        except Exception:
+            pass
+        self.connect()
+
+    def executemany(self, sql, rows):
+        with self.lock:
+            if not self.healthy():
+                self.reconnect()
             with self.conn.cursor() as cursor:
-                return cursor.execute(sql, params).fetchall()
-        except Exception as exc:
-            self.raise_snow(exc)
+                cursor.executemany(sql, rows)
+            self.used = time.monotonic()
 
     def summary(self):
         return self.execute(f"SELECT {SUMMARY_COLUMNS} FROM {self.table} ORDER BY 1,2,3")
@@ -211,15 +263,16 @@ class SnowEngine:
         self.execute(f"""CREATE TABLE IF NOT EXISTS {self.table} (
             event_day VARCHAR, product VARCHAR, service VARCHAR, attempted INTEGER, failed INTEGER,
             failure_rate DOUBLE, p95_latency_ms DOUBLE)""")
-        try:
-            with self.conn.cursor() as cursor:
-                cursor.execute("BEGIN")
-                cursor.execute(f"DELETE FROM {self.table}")
-                cursor.executemany(f"INSERT INTO {self.table} VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
-                self.conn.commit()
-        except Exception as exc:
-            self.conn.rollback()
-            self.raise_snow(exc)
+        with self.lock:
+            try:
+                with self.conn.cursor() as cursor:
+                    cursor.execute("BEGIN")
+                    cursor.execute(f"DELETE FROM {self.table}")
+                    cursor.executemany(f"INSERT INTO {self.table} VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+                    self.conn.commit()
+            except Exception as exc:
+                self.conn.rollback()
+                self.raise_snow(exc)
 
     def close(self):
         self.conn.close()
@@ -252,15 +305,20 @@ class SparkEngine:
             builder = builder.config("spark.jars", jars)
         if master.startswith("local"):
             builder = builder.config("spark.indextables.cache.disk.path", str(workspace / "spark-cache"))
-        builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
-                   .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
-                   .config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
-                   .config("spark.hadoop.fs.s3a.aws.credentials.provider",
-                           "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
-                           else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
+        builder = builder.config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
+        if session.get_credentials().method == "iam-role":
+            builder = builder.config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                                     "org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider")
+        else:
+            builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
+                       .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
+                       .config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                               "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
+                               else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
+            if creds.token:
+                builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
         if creds.token:
             builder = builder.config("spark.indextables.aws.sessionToken", creds.token)
-            builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 
@@ -394,6 +452,9 @@ class SparkEngine:
         return self.spark.sql(
             f"""SELECT {columns} FROM events_index WHERE message indexquery '"{phrase}"'{filters} ORDER BY event_id{suffix}"""
         )
+
+    def count_matches(self, mode, phrase, day=None, product=None, fastfields="hybrid", source=None):
+        return self.search_frame(self.path(mode, fastfields, source), phrase, day=day, product=product).count()
 
     def close(self):
         self.spark.stop()
