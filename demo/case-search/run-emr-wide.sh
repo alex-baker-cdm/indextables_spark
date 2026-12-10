@@ -38,13 +38,15 @@ elif [[ $stage == benchmark ]]; then
     cache=$3
     phase=$4
     shift 4
-    if [[ $phase == warm ]]; then
+    if [[ $phase == warm || $phase == repeat ]]; then
         queries=("")
     else
         queries=("$@")
     fi
-    for query in "${queries[@]}"; do
+    benchmark_query() {
+        local query=$1 trial=$2
         result="${mode,,}-$cache-$phase${query:+-$query}"
+        [[ $trial == 0 ]] || result+="-trial$trial"
         opts=()
         if [[ $cache == explicit ]]; then
             opts+=(--conf "spark.indextables.cache.disk.path=/mnt/tmp/indextables-wide-${work##*/}-$result")
@@ -62,12 +64,20 @@ elif [[ $stage == benchmark ]]; then
             --conf "spark.eventLog.dir=file://$work/events" "${opts[@]}" \
             "$work/demo/case-search/benchmark_emr_wide.py" \
             --source "$source_uri" --mode "$mode" --cache "$cache" --phase "$phase" \
-            --work "$work/scale" "${query_args[@]}" || status=$?
+            --work "$work/scale" --cold-trial "$trial" "${query_args[@]}" || status=$?
         if aws s3 ls "$source_uri/results/$result.json" >/dev/null; then
             "$PYSPARK_DRIVER_PYTHON" "$work/demo/case-search/wide_event_metrics.py" \
                 --source "$source_uri" --result "$result" --events "$work/events"
         fi
         ((status == 0)) || exit "$status"
+    }
+    trials=${WIDE_COLD_TRIALS:-0}
+    [[ $phase == cold ]] || trials=0
+    IFS=, read -r -a trial_ids <<< "$trials"
+    for trial in "${trial_ids[@]}"; do
+        for query in "${queries[@]}"; do
+            benchmark_query "$query" "$trial"
+        done
     done
 else
     printf 'Unknown stage: %s\n' "$stage" >&2

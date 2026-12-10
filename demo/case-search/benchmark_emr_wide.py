@@ -19,6 +19,12 @@ CHECKSUM = "COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)"
 NAMES = ("rare_error", "common_scoped", "row", "payment_id", "sum")
 
 
+def repeat_ids(phase, name, samples):
+    if phase == "cold" or name == "zero":
+        return range(1)
+    return range(-1 if phase == "repeat" else 0, samples)
+
+
 def query_sql(name, index):
     base = name if name in QUERIES else "payment_id"
     condition = QUERIES[base][int(index)]
@@ -65,11 +71,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=source_uri, required=True)
     parser.add_argument("--mode", choices=("HYBRID", "DISABLED"), required=True)
-    parser.add_argument("--phase", choices=("cold", "warm"), required=True)
+    parser.add_argument("--phase", choices=("cold", "warm", "repeat"), required=True)
     parser.add_argument("--query", choices=NAMES, required=False)
     parser.add_argument("--cache", choices=("default", "explicit"), required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--cold-trial", type=int, default=0)
     args = parser.parse_args()
     if args.phase == "cold" and not args.query:
         parser.error("Run one cold query per fresh Spark application.")
@@ -86,24 +93,29 @@ def main():
         report = {"mode": args.mode, "phase": args.phase, "cache": args.cache,
                   "application_id": sc.applicationId, "queries": {}}
         if args.phase == "warm":
+            print("Starting PREWARM INDEXTABLES CACHE", flush=True)
             report["prewarm"] = [row.asDict() for row in spark.sql(
                 f"PREWARM INDEXTABLES CACHE '{target}' FOR SEGMENTS "
                 "(TERM_DICT, POSTINGS, FAST_FIELD)").collect()]
+            print("PREWARM INDEXTABLES CACHE returned", flush=True)
         queries = (args.query,) if args.query else (*NAMES, "zero")
         output = f"{key}/results/{args.mode.lower()}-{args.cache}-{args.phase}"
         if args.query:
             output += f"-{args.query}"
+        if args.cold_trial:
+            output += f"-trial{args.cold_trial}"
         for name in queries:
             results = {"spark": [], "index": []}
-            for repeat in range(1 if args.phase == "cold" or name == "zero" else args.samples):
+            for repeat in repeat_ids(args.phase, name, args.samples):
                 order = (False, True) if repeat % 2 else (True, False)
                 measured = {idx: report_sample(engine, name, idx, args.phase, repeat) for idx in order}
                 raw, idx = measured[False]["rows"], measured[True]["rows"]
                 if name != "zero" and (not raw or raw != idx or raw[0][0] is None or
                                       (name not in PROJECTIONS and raw[0][0] <= 0)):
                     raise AssertionError(f"Known-positive parity failed: {name}: {raw!r} != {idx!r}")
-                for index, samples in enumerate(results.values()):
-                    samples.append(measured[bool(index)])
+                if repeat >= 0:
+                    results["spark"].append(measured[False])
+                    results["index"].append(measured[True])
             report["queries"][name] = {
                 k: {"samples": v, "p50_ms": median(s["wall_ms"] for s in v),
                     "p95_ms": p95([s["wall_ms"] for s in v])} for k, v in results.items()}

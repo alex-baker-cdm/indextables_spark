@@ -1,11 +1,17 @@
 import json
 import unittest
 
-from benchmark_emr_wide import query_sql
+from benchmark_emr_wide import query_sql, repeat_ids
 from wide_event_metrics import cpu_by_group
 
 
 class WideEmrTest(unittest.TestCase):
+    def test_repeat_warmup_is_separate_from_five_timed_samples(self):
+        self.assertEqual(list(repeat_ids("repeat", "row", 5)), [-1, 0, 1, 2, 3, 4])
+        self.assertEqual(list(repeat_ids("warm", "row", 5)), [0, 1, 2, 3, 4])
+        self.assertEqual(list(repeat_ids("cold", "row", 5)), [0])
+        self.assertEqual(list(repeat_ids("repeat", "zero", 5)), [0])
+
     def test_shared_predicates_with_engine_specific_text_syntax(self):
         self.assertIn("message LIKE '%processor timeout%'", query_sql("rare_error", False))
         self.assertIn("message indexquery", query_sql("rare_error", True))

@@ -136,8 +136,11 @@ jar cf wide-metrics.jar -C classes .
 aws s3 cp wide-metrics.jar "$base/artifacts/wide-metrics.jar"
 ```
 
-Cold uses one fresh Spark application per query and reports a single sample.
+Cold uses one fresh Spark application per query and trial. Set
+`WIDE_COLD_TRIALS=0,1,2,3,4` for five independent cold trials.
 Warm runs explicitly prewarm term dictionaries, postings, and fast fields.
+If PREWARM does not return, use the `repeat` phase instead: it runs one
+untimed pair per query before the timed pairs and alternates engine order.
 Native object-storage bytes and Hadoop S3A bytes are instrumented counters;
 they do not count local cache reads or uninstrumented storage paths. Spark
 executor CPU comes from successful task metrics. Setup, prewarming, and

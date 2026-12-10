@@ -30,7 +30,7 @@ public final class WideMetrics {
         for (int i = 0; i < 20; i++) slots.add(i);
         for (int attempt = 0; result.size() < 4 && attempt < 3; attempt++) {
             sc.parallelize(slots, slots.size()).map(ignored -> {
-                FfiProfiler.enable();
+                if (!FfiProfiler.isEnabled()) FfiProfiler.enable();
                 Thread.sleep(350);
                 Map<String, Map<String, Long>> local = new LinkedHashMap<>();
                 local.put(SparkEnv.get().executorId(), counters());
@@ -40,7 +40,7 @@ public final class WideMetrics {
         if (result.size() != 4) {
             throw new IllegalStateException("Expected 4 stable executors, saw " + result.keySet());
         }
-        FfiProfiler.enable();
+        if (!FfiProfiler.isEnabled()) FfiProfiler.enable();
         result.put("driver", counters());
         return result;
     }
