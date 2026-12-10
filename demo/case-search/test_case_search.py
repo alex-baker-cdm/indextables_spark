@@ -1,9 +1,12 @@
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
 import urllib.request
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 from pathlib import Path
@@ -11,7 +14,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
-from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, p95
+from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, main, p95
 from dashboard import status_server
 from engines import SnowEngine, SparkEngine
 from sources import snowflake_connect
@@ -51,6 +54,67 @@ class CaseSearchTest(unittest.TestCase):
                                                    "2026-01-15", "bank"), 840)
         engine.search_frame.assert_called_once_with("companion", "bank route rejected",
                                                    day="2026-01-15", product="bank")
+
+    @patch("case_search.read_release", return_value=None)
+    @patch("case_search.SparkEngine")
+    def test_search_batch_reuses_one_spark_engine_and_preserves_each_result(self, spark, _release):
+        requests = [
+            {"phrase": "processor timeout", "day": "2026-01-14", "product": "card"},
+            {"phrase": "retry queue", "product": "bank"},
+            {"phrase": "gateway upgrade"},
+        ]
+        engine = spark.return_value
+        engine.count_matches.side_effect = [480, 4, 0]
+        engine.query.side_effect = [[("timeout-1",), ("timeout-2",)], [("retry-1",)], []]
+        out = StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = Path(tmp) / "requests.json"
+            batch.write_text(json.dumps(requests))
+            argv = ["case_search.py", "--work", tmp, "--local", "search-events", "--batch", str(batch)]
+            with patch.object(sys, "argv", argv), patch.dict(os.environ, {"CASE_SEARCH_ENV": "staging"}), redirect_stdout(out):
+                main()
+        spark.assert_called_once()
+        engine.close.assert_called_once_with()
+        for n, request in enumerate(requests):
+            phrase, day, product = request["phrase"], request.get("day"), request.get("product")
+            self.assertEqual(engine.count_matches.call_args_list[n].args, ("text", phrase, day, product, "hybrid"))
+            self.assertEqual(engine.query.call_args_list[n].args, ("text", phrase, False))
+            self.assertEqual(engine.query.call_args_list[n].kwargs["day"], day)
+            self.assertEqual(engine.query.call_args_list[n].kwargs["product"], product)
+        answers = json.loads(out.getvalue())
+        self.assertEqual([item["total_matches"] for item in answers], [480, 4, 0])
+        self.assertEqual([[row["event_id"] for row in item["rows"]] for item in answers],
+                         [["timeout-1", "timeout-2"], ["retry-1"], []])
+
+    @patch("case_search.SparkEngine")
+    def test_invalid_search_batch_fails_before_starting_spark(self, spark):
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = Path(tmp) / "requests.json"
+            batch.write_text(json.dumps([{"phrase": "retry queue"}, {"phrase": "match anything"}]))
+            argv = ["case_search.py", "--work", tmp, "search-events", "--batch", str(batch)]
+            error = StringIO()
+            with patch.object(sys, "argv", argv), redirect_stderr(error), self.assertRaises(SystemExit) as exc:
+                main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("Search batch item 2 has an unsupported phrase.", error.getvalue())
+        spark.assert_not_called()
+
+    @patch("case_search.SparkEngine")
+    def test_search_batch_rejects_impossible_date_before_starting_spark(self, spark):
+        spark.return_value.count_matches.return_value = 0
+        spark.return_value.query.return_value = []
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = Path(tmp) / "requests.json"
+            batch.write_text(json.dumps([{"phrase": "retry queue"},
+                                         {"phrase": "gateway upgrade", "day": "2026-02-30"}]))
+            argv = ["case_search.py", "--work", tmp, "--local", "search-events", "--batch", str(batch)]
+            error = StringIO()
+            with patch.object(sys, "argv", argv), redirect_stdout(StringIO()), redirect_stderr(error):
+                with self.assertRaises(SystemExit) as exc:
+                    main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("Search batch item 2 must use a valid YYYY-MM-DD event day.", error.getvalue())
+        spark.assert_not_called()
 
     def test_router_candidate_does_not_change_base(self):
         with tempfile.TemporaryDirectory() as work:
