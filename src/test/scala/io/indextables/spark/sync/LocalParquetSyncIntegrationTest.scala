@@ -448,6 +448,9 @@ class LocalParquetSyncIntegrationTest
         val scan = inclusive.queryExecution.executedPlan.collectFirst { case batch: BatchScanExec => batch.scan }.get
         val metrics = scan.reportDriverMetrics().map(metric => metric.name() -> metric.value()).toMap
         metrics("resultFiles") shouldBe 3L
+        metrics("dataSkippedFiles") shouldBe 2L
+        metrics("totalFilesConsidered") shouldBe 5L
+        metrics("partitionPrunedFiles") shouldBe 0L
 
         val exclusive = spark.sql(prefix +
           " AND ts > TIMESTAMP '2026-01-14 00:00:00.000002Z' AND ts <= TIMESTAMP '2026-01-14 00:00:00.001Z'")
