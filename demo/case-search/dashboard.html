@@ -104,7 +104,7 @@ function render(data) {
       }
       if (row.kind === 'resolved' && d.kind === 'search_parity_mismatch' && d.measurements) {
         const m = d.measurements;
-        add(item, 'p', m.route + ': ' + m.index_rows + ' vs ' + m.raw_rows + ' matching event IDs; identical ID sets · IndexTables ' + m.index_build);
+        add(item, 'p', m.route + ': ' + m.index_rows + ' vs ' + m.raw_rows + ' matching event IDs; identical ID sets · IndexTables ' + m.index_build.slice(0, 8));
       }
       if (d.planted) add(item, 'p', 'Planted payment incident · ' + d.day + ' · ' + d.product, 'warning');
     }
