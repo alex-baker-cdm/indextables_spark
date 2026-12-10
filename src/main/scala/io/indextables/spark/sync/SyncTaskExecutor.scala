@@ -222,6 +222,13 @@ object SyncTaskExecutor {
       // 5. Compute relative parquet file paths for manifest
       val relativeParquetPaths = group.parquetFiles.map(path => extractRelativePath(path, group.parquetTableRoot))
 
+      val timestampBounds =
+        if (
+          config.fastFieldMode == "PARQUET_ONLY" && config.columnNameMapping.isEmpty && !config.autoDetectNameMapping
+        )
+          ParquetTimestampBounds.collect(localFiles, config.skipFields.toSet ++ group.partitionValues.keySet)
+        else Map.empty[String, (Long, Long)]
+
       // 6. Build AddAction
       val addAction = AddAction(
         path = s"$partitionPrefix$splitFileName",
@@ -229,6 +236,8 @@ object SyncTaskExecutor {
         size = splitSize,
         modificationTime = System.currentTimeMillis(),
         dataChange = true,
+        minValues = Some(timestampBounds.map { case (name, (min, _)) => name -> min.toString }).filter(_.nonEmpty),
+        maxValues = Some(timestampBounds.map { case (name, (_, max)) => name -> max.toString }).filter(_.nonEmpty),
         numRecords = Some(metadata.getNumDocs),
         footerStartOffset = if (metadata.hasFooterOffsets()) Some(metadata.getFooterStartOffset) else None,
         footerEndOffset = if (metadata.hasFooterOffsets()) Some(metadata.getFooterEndOffset) else None,

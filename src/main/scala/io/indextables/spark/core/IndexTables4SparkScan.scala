@@ -56,7 +56,8 @@ class IndexTables4SparkScan(
   options: CaseInsensitiveStringMap,
   limit: Option[Int] = None,
   config: Map[String, String], // Direct config instead of broadcast
-  indexQueryFilters: Array[Any] = Array.empty)
+  indexQueryFilters: Array[Any] = Array.empty,
+  dataSkippingOnlyFilters: Seq[Filter] = Seq.empty)
     extends Scan
     with Batch
     with SupportsReportStatistics {
@@ -90,7 +91,8 @@ class IndexTables4SparkScan(
   private lazy val cachedListFilesResult: NativeListFilesResult = {
     // Separate partition vs data filters using shared utility
     val partitionColumns                = transactionLog.getPartitionColumns()
-    val (partitionFilters, dataFilters) = SparkFilterToNativeFilter.splitFilters(pushedFilters, partitionColumns)
+    val (partitionFilters, pushedDataFilters) = SparkFilterToNativeFilter.splitFilters(pushedFilters, partitionColumns)
+    val dataFilters                          = pushedDataFilters ++ dataSkippingOnlyFilters
 
     // Single native call: partition pruning + data skipping + cooldown filtering + metadata
     val result = transactionLog match {

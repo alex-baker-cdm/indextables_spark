@@ -692,7 +692,10 @@ class IndexTables4SparkScanBuilder(
           options,
           _limit,
           effectiveConfig,
-          indexQueryFilters
+          indexQueryFilters,
+          effectiveUnsupportedFilters.iterator.filter { filter =>
+            deferredTimestampRangeValue(filter).exists(_.isInstanceOf[java.sql.Timestamp])
+          }.toVector
         )
     }
 
@@ -1413,14 +1416,14 @@ class IndexTables4SparkScanBuilder(
     schema.fields.exists(field => field.name.equalsIgnoreCase(attribute) && field.dataType == TimestampType) &&
       hasParquetOnlyCompanionSplits && !getPartitionColumns().contains(attribute)
 
-  private def isDeferredTimestampRange(filter: Filter): Boolean = {
+  private def deferredTimestampRangeValue(filter: Filter): Option[Any] = {
     import org.apache.spark.sql.sources._
     filter match {
-      case GreaterThan(attribute, _)        => requiresSparkTimestampRange(attribute)
-      case GreaterThanOrEqual(attribute, _) => requiresSparkTimestampRange(attribute)
-      case LessThan(attribute, _)           => requiresSparkTimestampRange(attribute)
-      case LessThanOrEqual(attribute, _)    => requiresSparkTimestampRange(attribute)
-      case _                                => false
+      case GreaterThan(attribute, value) if requiresSparkTimestampRange(attribute)        => Some(value)
+      case GreaterThanOrEqual(attribute, value) if requiresSparkTimestampRange(attribute) => Some(value)
+      case LessThan(attribute, value) if requiresSparkTimestampRange(attribute)           => Some(value)
+      case LessThanOrEqual(attribute, value) if requiresSparkTimestampRange(attribute)    => Some(value)
+      case _                                                                             => None
     }
   }
 
@@ -1433,8 +1436,8 @@ class IndexTables4SparkScanBuilder(
           case (Some(l), Some(r)) => Some(MixedAndFilter(l, r))
           case (l, r)             => l.orElse(r)
         }
-      case MixedSparkFilter(filter) if isDeferredTimestampRange(filter) => None
-      case other                                                       => Some(other)
+      case MixedSparkFilter(filter) if deferredTimestampRangeValue(filter).isDefined => None
+      case other                                                                    => Some(other)
     }
 
     queries.flatMap {

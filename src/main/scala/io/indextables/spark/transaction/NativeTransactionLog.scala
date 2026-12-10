@@ -466,18 +466,14 @@ class NativeTransactionLog(
         entries.toMap
       } else Map.empty[String, String]
 
-      // Extract filtering metrics
-      val metricsNode = resultNode.get("metrics")
-      val metrics = if (metricsNode != null) {
-        NativeFilteringMetrics(
-          totalFilesBeforeFiltering = metricsNode.get("totalFilesBeforeFiltering").asLong(),
-          filesAfterPartitionPruning = metricsNode.get("filesAfterPartitionPruning").asLong(),
-          filesAfterDataSkipping = metricsNode.get("filesAfterDataSkipping").asLong(),
-          filesAfterCooldownFiltering = metricsNode.get("filesAfterCooldownFiltering").asLong(),
-          manifestsTotal = metricsNode.get("manifestsTotal").asLong(),
-          manifestsPruned = metricsNode.get("manifestsPruned").asLong()
-        )
-      } else NativeFilteringMetrics(0, 0, 0, 0, 0, 0)
+      val metrics = NativeFilteringMetrics(
+        totalFilesBeforeFiltering = resultNode.path("totalFilesBeforeFiltering").asLong(),
+        filesAfterPartitionPruning = resultNode.path("filesAfterPartitionPruning").asLong(),
+        filesAfterDataSkipping = resultNode.path("filesAfterDataSkipping").asLong(),
+        filesAfterCooldownFiltering = resultNode.path("filesAfterCooldownFiltering").asLong(),
+        manifestsTotal = resultNode.path("manifestsTotal").asLong(),
+        manifestsPruned = resultNode.path("manifestsPruned").asLong()
+      )
 
       // Import Arrow batch and extract AddAction objects (only for surviving files)
       // Close unused Arrow structs that native didn't fill
