@@ -1,5 +1,7 @@
 # Capital One demo — reference
 
+- **[Full architecture diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/architecture.png):** Data flow, watch loop and pull-request feedback.
+
 - **Rehearsal:** The Jan 15 Snowflake and IndexTables counts agree. Reset with `python case_search.py --jar indextables.jar live --reset`.
 - **Live leads:** [Jan 15 runbook](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/runbooks/summary_anomaly.md): routing configuration was the cause; processor timeout and retry queue were decoys. Each search took ~15 s.
 - **Backup dashboard (EC2, no Devin session):** Run `aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'`, then open [http://127.0.0.1:18711](http://127.0.0.1:18711). Alex’s laptop needs AWS sign-in and the Session Manager plugin; tested only from the demo session’s machine.

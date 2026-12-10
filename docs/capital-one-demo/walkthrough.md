@@ -6,7 +6,7 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 
 1. **Start live — planted incident** — `python case_search.py --jar indextables.jar live --day 2026-01-15` (~25–45 s).\
    “I’ll land 168,000 synthetic events while we talk; the C1 demo prep Bot is our long-running agent and stays on duty throughout the demo.”
-2. **Explain the setup** — [Open the diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/architecture.png).\
+2. **Explain the setup** — [Open the storage diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/storage.png).\
    “Raw events stay in S3, searchable through the IndexTables index Spark builds. Only daily summaries go to Snowflake. In our realistic test, the rare search read 55 megabytes instead of 22.6 gigabytes.”
 3. **Catch the real bug** — [Open the Snowflake-backed dashboard](https://capone-payment-events-ops--vssay198.preview.devinapps.com) (Devin sign-in). Show **Search parity and reconciliation**, then **Platform events and Devin decisions**.\
    “Our demo search found nothing in one index mode. The incident is planted; the IndexTables bug is real. We fixed it test-first. The watch loop now checks parity; on the released jar it reproduced zero versus 480 raw matches.”
