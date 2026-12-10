@@ -380,6 +380,85 @@ class LocalParquetSyncIntegrationTest
     }
   }
 
+  private def withTimestampRangeCompanion(run: => Unit): Unit =
+    withTempPath { tempDir =>
+      val parquetPath = new File(tempDir, "parquet_timestamp_candidates").getAbsolutePath
+      val indexPath   = new File(tempDir, "companion_timestamp_candidates").getAbsolutePath
+      spark
+        .sql(
+          """SELECT id, 'processor timeout' AS message,
+            |  CASE WHEN id = 0 THEN TIMESTAMP '2026-01-13 00:00:00'
+            |       ELSE TIMESTAMP '2026-01-14 00:00:00' + id * INTERVAL 1 SECOND END AS ts
+            |FROM range(252)""".stripMargin
+        )
+        .coalesce(1)
+        .write
+        .parquet(parquetPath)
+      spark
+        .sql(
+          s"BUILD INDEXTABLES COMPANION FOR PARQUET '$parquetPath' INDEXING MODES ('message':'text') " +
+            s"FASTFIELDS MODE PARQUET_ONLY AT LOCATION '$indexPath'"
+        )
+        .collect()(0)
+        .getString(2) shouldBe "success"
+      spark.read.parquet(parquetPath).createOrReplaceTempView("raw_timestamp_candidates")
+      spark.read
+        .format(io.indextables.spark.TestBase.INDEXTABLES_FORMAT)
+        .load(indexPath)
+        .createOrReplaceTempView("indexed_timestamp_candidates")
+      try run
+      finally {
+        spark.catalog.dropTempView("raw_timestamp_candidates")
+        spark.catalog.dropTempView("indexed_timestamp_candidates")
+      }
+    }
+
+  test("PARQUET_ONLY timestamp residual should not lose matches to the default candidate cap") {
+    withTimestampRangeCompanion {
+      val expected = spark
+        .sql(
+          """SELECT id FROM raw_timestamp_candidates
+            |WHERE message LIKE '%processor timeout%' AND ts >= TIMESTAMP '2026-01-14'""".stripMargin
+        )
+        .collect()
+        .map(_.getLong(0))
+        .toSet
+      expected.size shouldBe 251
+      val actual = spark
+        .sql(
+          """SELECT id FROM indexed_timestamp_candidates
+            |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'""".stripMargin
+        )
+        .collect()
+        .map(_.getLong(0))
+        .toSet
+      actual.size shouldBe expected.size
+      actual shouldBe expected
+    }
+  }
+
+  test("PARQUET_ONLY date histogram with a timestamp residual should match Parquet hour buckets") {
+    withTimestampRangeCompanion {
+      val expected = spark
+        .sql(
+          """SELECT date_trunc('hour', ts) AS bucket, COUNT(*) FROM raw_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY date_trunc('hour', ts)""".stripMargin
+        )
+        .collect()
+        .toSeq
+      expected.map(_.getLong(1)) shouldBe Seq(251L)
+      val actual = spark
+        .sql(
+          """SELECT indextables_date_histogram(ts, '1h') AS bucket, COUNT(*) FROM indexed_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY indextables_date_histogram(ts, '1h')""".stripMargin
+        )
+        .collect()
+        .toSeq
+      actual.size shouldBe expected.size
+      actual shouldBe expected
+    }
+  }
+
   test("INDEXING MODES should be stored in companion metadata") {
     withTempPath { tempDir =>
       val parquetPath = new File(tempDir, "parquet_modes").getAbsolutePath
