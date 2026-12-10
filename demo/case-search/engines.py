@@ -287,7 +287,7 @@ class SparkEngine:
         if master.startswith("local"):
             os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
         session = credentials()
-        creds = session.get_credentials().get_frozen_credentials()
+        credentials_source = session.get_credentials()
         jars = ",".join(filter(None, (str(jar) if jar else "", os.getenv("CASE_SEARCH_SPARK_EXTRA_JARS"))))
         builder = (SparkSession.builder.master(master).appName("Payment events")
                    .config("spark.sql.extensions", EXTENSION)
@@ -295,27 +295,29 @@ class SparkEngine:
                    .config("spark.sql.session.timeZone", "UTC")
                    .config("spark.sql.shuffle.partitions", "4")
                    .config("spark.indextables.cache.disk.enabled", "true")
-                   .config("spark.indextables.aws.region", session.region_name)
-                   .config("spark.indextables.aws.accessKey", creds.access_key)
-                   .config("spark.indextables.aws.secretKey", creds.secret_key))
+                   .config("spark.indextables.aws.region", session.region_name))
         if jars:
             builder = builder.config("spark.jars", jars)
         if master.startswith("local"):
             builder = builder.config("spark.indextables.cache.disk.path", str(workspace / "spark-cache"))
         builder = builder.config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
-        if session.get_credentials().method == "iam-role":
-            builder = builder.config("spark.hadoop.fs.s3a.aws.credentials.provider",
-                                     "org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider")
+        if credentials_source.method == "iam-role":
+            builder = (builder.config("spark.indextables.aws.credentialsProviderClass",
+                                      "io.indextables.spark.auth.Ec2InstanceProfileCredentialsProvider")
+                       .config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                               "org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider"))
         else:
-            builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
+            creds = credentials_source.get_frozen_credentials()
+            builder = (builder.config("spark.indextables.aws.accessKey", creds.access_key)
+                       .config("spark.indextables.aws.secretKey", creds.secret_key)
+                       .config("spark.hadoop.fs.s3a.access.key", creds.access_key)
                        .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
                        .config("spark.hadoop.fs.s3a.aws.credentials.provider",
                                "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
                                else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
             if creds.token:
-                builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
-        if creds.token:
-            builder = builder.config("spark.indextables.aws.sessionToken", creds.token)
+                builder = (builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
+                           .config("spark.indextables.aws.sessionToken", creds.token))
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 

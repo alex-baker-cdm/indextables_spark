@@ -52,6 +52,26 @@ class CaseSearchTest(unittest.TestCase):
         engine.search_frame.assert_called_once_with("companion", "bank route rejected",
                                                    day="2026-01-15", product="bank")
 
+    @patch("engines.credentials")
+    @patch("pyspark.sql.SparkSession.builder")
+    def test_spark_uses_refreshable_instance_profile_credentials(self, builder, credentials):
+        session = credentials.return_value
+        session.get_credentials.return_value.method = "iam-role"
+        builder.master.return_value = builder
+        builder.appName.return_value = builder
+        builder.config.return_value = builder
+
+        SparkEngine("s3://example/staging", None, Path("work"))
+
+        builder.config.assert_any_call("spark.indextables.aws.credentialsProviderClass",
+                                       "io.indextables.spark.auth.Ec2InstanceProfileCredentialsProvider")
+        builder.config.assert_any_call("spark.hadoop.fs.s3a.aws.credentials.provider",
+                                       "org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider")
+        session.get_credentials.return_value.get_frozen_credentials.assert_not_called()
+        self.assertTrue({"spark.indextables.aws.accessKey", "spark.indextables.aws.secretKey",
+                         "spark.indextables.aws.sessionToken"}.isdisjoint(
+                             call.args[0] for call in builder.config.call_args_list))
+
     def test_router_candidate_does_not_change_base(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "candidate.yaml"
