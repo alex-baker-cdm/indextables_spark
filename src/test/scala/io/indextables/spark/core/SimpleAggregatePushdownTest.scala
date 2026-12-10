@@ -112,6 +112,21 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
                       filter
                   }
               countMismatches shouldBe empty
+
+              val mixedCounts = Seq(
+                Seq("COUNT(score)", "COUNT(optional_score)", "SUM(rating)") -> Row(1L, 0L, 1.5),
+                Seq("COUNT(optional_score)", "COUNT(score)", "SUM(rating)") -> Row(0L, 1L, 1.5),
+                Seq("COUNT(score)", "COUNT(*)", "SUM(rating)")              -> Row(1L, 1L, 1.5)
+              )
+              val comparisons = mixedCounts.map {
+                case (expressions, expectedRow) =>
+                  val actual = indexed.where("payment_id = 10").selectExpr(expressions: _*)
+                  actual.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+                  val expected = raw.where("payment_id = 10").selectExpr(expressions: _*).collect().toSeq
+                  expected shouldBe Seq(expectedRow)
+                  expressions.mkString(", ") -> (actual.collect().toSeq == expected)
+              }
+              comparisons.collect { case (query, false) => query } shouldBe empty
             }
           }
         }
