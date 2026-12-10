@@ -16,7 +16,7 @@ Read the event's attempts, failures, rate and baseline first. Search the **relea
 
 | Lead | Exact command | Evidence to report |
 | --- | --- | --- |
-| 1 · Routing configuration release | `python case_search.py --source "$release" --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank` | Confirm with representative `BANK_ROUTE_REJECTED` failure records and `bank-route-v2` in their payload. The 12-record display cap is not the incident count. |
+| 1 · Routing configuration release | `python case_search.py --source "$release" --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank` | Expect 840 matches. Confirm with representative `BANK_ROUTE_REJECTED` failure records and `bank-route-v2` in their payload. |
 | 2 · Processor timeout | `python case_search.py --source "$release" --jar indextables.jar search-events 'processor timeout' --day 2026-01-15 --product bank` | Rule out the Jan 14 timeout signature if there are no matching records in the Jan 15 bank window. |
 | 3 · Retry queue | `python case_search.py --source "$release" --jar indextables.jar search-events 'retry queue' --day 2026-01-15 --product bank` | Rule out the retry-queue signature if there are no matching records in the Jan 15 bank window. |
 
@@ -24,7 +24,7 @@ Post back with the **original event ID**, without `--source "$release"` (the eve
 
 ```sh
 python case_search.py finding "$EVENT_ID" --lead "$LEAD" --verdict "$VERDICT" \
-  --summary "$SUMMARY" --session "$SESSION_URL"
+  --matches "$TOTAL_MATCHES" --summary "$SUMMARY" --session "$SESSION_URL"
 ```
 
-Use `confirmed` or `ruled_out`, and give the observed record count or sample, not just the hypothesis. Optionally add `--link "$EVIDENCE_URL"`. C1 demo prep records the conclusion after reviewing all three.
+Use `confirmed` or `ruled_out`; pass the uncapped total from `search-events` as `--matches`. Keep `--summary` under 15 words with the match count first, e.g. “840 matches: bank-route-v2 rejected payments after the routing release” or “0 matches for processor timeout”. Optionally add `--link "$EVIDENCE_URL"`. C1 demo prep records the conclusion after reviewing all three.

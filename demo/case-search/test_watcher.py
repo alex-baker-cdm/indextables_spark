@@ -43,6 +43,13 @@ class WatcherTest(unittest.TestCase):
                               for row in state.recent("AGENT_FINDINGS")],
                              [(ident, i, session) for i, session in enumerate(sessions, 1)])
 
+    def test_finding_preserves_zero_match_count(self):
+        with TemporaryDirectory() as directory:
+            state = AgentState(Path(directory), "fixture", {})
+            event = state.event("payment_failure_spike", "warning", "investigate", {}, "bank")
+            state.finding(event["id"], 2, "ruled_out", "0 matches", "https://example.com/lead-2", matches=0)
+            self.assertEqual(state.recent("AGENT_FINDINGS")[0]["matches"], 0)
+
     def test_reconciles_across_services_and_reports_missing_groups(self):
         summary = [("2026-01-14", "card", "payments", 10, 2),
                    ("2026-01-14", "card", "app", 0, 0)]

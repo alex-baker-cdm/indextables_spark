@@ -370,5 +370,8 @@ class SparkEngine:
             f"""SELECT {columns} FROM events_index WHERE message indexquery '"{phrase}"'{filters} ORDER BY event_id{suffix}"""
         )
 
+    def count_matches(self, mode, phrase, day=None, product=None, fastfields="hybrid", source=None):
+        return self.search_frame(self.path(mode, fastfields, source), phrase, day=day, product=product).count()
+
     def close(self):
         self.spark.stop()

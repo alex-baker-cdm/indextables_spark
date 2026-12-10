@@ -155,6 +155,15 @@ class Service:
             return output[:12]
         return self.measure("indextables", "search_events", run)
 
+    def count_event_matches(self, phrase, day, product):
+        self.check_route()
+        engine = self.index()
+        release = read_release(self)
+        total = engine.count_matches(self.settings["index_mode"], phrase, day, product, self.settings["fastfields"])
+        if release and (day is None or day == release["day"]):
+            total += engine.count_matches("text", phrase, day, product, source=release["source"])
+        return total
+
     def scoped(self):
         return self.measure("indextables", "scoped_text", lambda: self.index().query(
                                   self.settings["index_mode"], "processor timeout", self.settings["prewarm"],
@@ -434,6 +443,7 @@ def main():
     finding.add_argument("--summary", required=True)
     finding.add_argument("--session", required=True)
     finding.add_argument("--link")
+    finding.add_argument("--matches", type=int)
     live = commands.add_parser("live")
     live.add_argument("--day", default=LIVE_DAY)
     live.add_argument("--reset", action="store_true")
@@ -492,8 +502,10 @@ def main():
                 result(args.output, {"source": args.source, "alerts": detect(service.query("summary"))})
             elif args.command == "search-events":
                 columns = ("event_id ts product service customer_id payment_id status error_code message payload latency_ms").split()
+                total = service.count_event_matches(args.phrase, args.day, args.product)
                 rows = service.search_events(args.phrase, args.day, args.product)
-                result(None, [dict(zip(columns, row)) for row in rows])
+                result(None, {"summary": f"{total:,} matches (showing {len(rows)})", "total_matches": total,
+                              "rows": [dict(zip(columns, row)) for row in rows]})
             elif args.command == "bench":
                 result(args.output, benchmark(service, args.iterations))
             elif args.command == "decide":
@@ -501,7 +513,7 @@ def main():
                 result(None, service.agent().decide(args.event, args.action, args.reason, links, args.session))
             elif args.command == "finding":
                 result(None, service.agent().finding(args.event, args.lead, args.verdict, args.summary,
-                                                     args.session, args.link))
+                                                     args.session, args.link, args.matches))
             elif args.command == "live":
                 result(None, land(service, args.day, args.reset, keep=args.keep))
             elif args.command == "watch":

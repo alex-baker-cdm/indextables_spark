@@ -21,6 +21,7 @@ TABLES = {
     "AGENT_FINDINGS": (
         ("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("lead", "INTEGER"),
         ("verdict", "VARCHAR"), ("summary", "VARCHAR"), ("session", "VARCHAR"), ("link", "VARCHAR"),
+        ("matches", "INTEGER"),
     ),
     "AGENT_SNAPSHOTS": (("ts", "TIMESTAMP_TZ"), ("snapshot", "VARCHAR")),
     "AGENT_REHEARSALS": (("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("rehearsal", "BOOLEAN")),
@@ -46,6 +47,8 @@ class AgentState:
         if name not in self.created:
             columns = ", ".join(f"{'ROW_COUNT' if k == 'rows' else k} {t}" for k, t in TABLES[name])
             self.snow.execute(f"CREATE TABLE IF NOT EXISTS {table} (dataset VARCHAR, {columns})")
+            if name == "AGENT_FINDINGS":
+                self.snow.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS matches INTEGER")
             self.created.add(name)
         return table
 
@@ -169,13 +172,15 @@ class AgentState:
         self.write("AGENT_DECISIONS", record)
         return record
 
-    def finding(self, ident, lead, verdict, summary, session, link=None):
+    def finding(self, ident, lead, verdict, summary, session, link=None, matches=None):
         self.require_event(ident)
         if lead not in (1, 2, 3) or verdict not in {"confirmed", "ruled_out"}:
             raise ValueError("Use lead 1, 2, or 3 and verdict confirmed or ruled_out.")
         if not summary.strip() or not session.startswith("https://") or (link and not link.startswith("https://")):
             raise ValueError("Give a summary and HTTPS evidence URLs.")
+        if matches is not None and matches < 0:
+            raise ValueError("Match count cannot be negative.")
         record = {"ts": utc_now(), "event_id": ident, "lead": lead, "verdict": verdict,
-                  "summary": summary, "session": session, "link": link}
+                  "summary": summary, "session": session, "link": link, "matches": matches}
         self.write("AGENT_FINDINGS", record)
         return record
