@@ -17,7 +17,7 @@
 
 package io.indextables.spark.core
 
-import org.apache.spark.sql.{DataFrame, SaveMode}
+import org.apache.spark.sql.{DataFrame, Row, SaveMode}
 import org.apache.spark.sql.functions._
 
 import io.indextables.spark.TestBase
@@ -27,6 +27,68 @@ import io.indextables.spark.TestBase
  * without GROUP BY clauses.
  */
 class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.testutils.NativeLibraryTestGuard {
+  for (layout <- Seq("regular", "HYBRID", "DISABLED"); arrow <- Seq(true, false)) {
+    test(s"filtered counts and metrics should match Parquet ($layout, Arrow=$arrow)") {
+      assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
+
+      withTempPath { source =>
+        withTempPath { index =>
+          val data = createTestData().withColumn("payment_id", col("score").cast("long")).coalesce(1)
+          data.write.mode(SaveMode.Overwrite).parquet(source)
+          if (layout == "regular")
+            data.write.format(INDEXTABLES_FORMAT)
+              .option("spark.indextables.indexing.fastfields", "score,rating,payment_id")
+              .mode(SaveMode.Overwrite)
+              .save(index)
+          else
+            spark.sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")
+              .collect()
+
+          val raw = spark.read.parquet(source)
+          for (splitsPerTask <- Seq("1", "2")) {
+            val indexed = spark.read.format(INDEXTABLES_FORMAT)
+              .option("spark.indextables.read.mode", "complete")
+              .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
+              .option("spark.indextables.read.aggregate.splitsPerTask", splitsPerTask)
+              .load(index)
+
+            def checksum(df: DataFrame, filter: String): DataFrame =
+              df.where(filter).selectExpr("COUNT(*)", "SUM(score)", "MIN(score)", "MAX(score)")
+
+            def countIsNull(df: DataFrame): Boolean = {
+              df.collect()
+              df.queryExecution.executedPlan.executeCollect().head.isNullAt(0)
+            }
+
+            val positive = checksum(indexed, "payment_id = 10")
+            positive.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+            positive.collect().toSeq shouldBe checksum(raw, "payment_id = 10").collect().toSeq
+
+            def groups(df: DataFrame): DataFrame =
+              df.where("payment_id = 11").groupBy("category").count()
+            val grouped = groups(indexed)
+            grouped.queryExecution.executedPlan.toString should include("IndexTables4SparkGroupByAggregateScan")
+            grouped.collect().toSeq shouldBe groups(raw).collect().toSeq
+            grouped.collect() shouldBe empty
+
+            withClue(s"splitsPerTask=$splitsPerTask: ") {
+              val missing = checksum(indexed, "payment_id = 11")
+              missing.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+              val expected = checksum(raw, "payment_id = 11").collect().toSeq
+              expected shouldBe Seq(Row(0L, null, null, null))
+              missing.collect().toSeq shouldBe expected
+              countIsNull(missing) shouldBe countIsNull(checksum(raw, "payment_id = 11"))
+              val countOnly = indexed.where("payment_id = 11").selectExpr("COUNT(*)")
+              countOnly.collect().toSeq shouldBe Seq(Row(0L))
+              countIsNull(countOnly) shouldBe false
+              checksum(indexed, "score < 0").collect().toSeq shouldBe checksum(raw, "score < 0").collect().toSeq
+            }
+          }
+        }
+      }
+    }
+  }
+
   private def createTestData(): DataFrame = {
     import org.apache.spark.sql.types._
     import org.apache.spark.sql.Row
