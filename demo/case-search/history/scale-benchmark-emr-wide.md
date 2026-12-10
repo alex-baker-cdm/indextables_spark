@@ -144,3 +144,45 @@ SUM-only queries did not beat Spark on p50. Both modes beat their own
 paired Spark baseline on warm p50 for all five shapes. This establishes
 a benefit on these workloads at this scale, not a universal row-count
 threshold.
+
+## Larger fixture: 120M rows, 50.20 GB
+
+The larger run began after the 55M cold and warm tables were complete.
+It used the same 11-column generator, 860 Parquet files
+(`50,199,492,679` bytes), and the same runner, cluster and cache policy.
+The text needle remained rare. Both companions were built without merges.
+
+| Fast-fields mode | Build wall (s) | Split bytes | Splits | Min–max split size (MB) |
+|---|---:|---:|---:|---:|
+| HYBRID | 335.208 | 6,738,079,842 | 24 | 274.0–282.2 |
+| DISABLED | 454.962 | 8,139,079,929 | 24 | 330.1–342.3 |
+
+This stage was stopped on the request to limit the walkthrough to stage 1.
+HYBRID completed a single cold pair and five warm-repeat pairs per query.
+DISABLED's step was cancelled after saving one cold pair per query; its
+PREWARM step was cancelled before it ran. The [partial raw measurements](scale-benchmark-emr-wide-120000000.json)
+contain the results, per-executor counters and build records. The single
+cold pairs do not establish a p50 or p95, and the incomplete matrix is
+not used for the crossover conclusion.
+
+Two of the five 120M HYBRID warm checksum samples still had L2 misses
+(four and six); they took 17.293 s and 17.621 s. The three with no
+recorded misses took 0.402–0.439 s. The warm median therefore hides a
+slow tail at the larger size. No default-cache or merged-split results
+were collected.
+
+## Teardown and cost
+
+EMR cluster `j-003953525N2N3VKIT9HA` reached `TERMINATED` at
+**9:08:49 pm PT on December 9, 2026** (05:08:49 UTC December 10), before
+the 9:45 pm PT cutoff. AWS listed no active EMR clusters and no managed-policy
+tags on the benchmark VPC, subnet or two managed security groups after
+cleanup. Generated Parquet, companions and staged runner artifacts were
+deleted; result JSON and logs were retained.
+
+The run used **2.094 cluster-hours** and cost an estimated **$6.68**:
+$3.163/hour for on-demand EC2 plus EMR in us-east-1, plus about $0.033/hour
+for five 15 GiB gp3 root volumes and five public IPv4 addresses. The
+estimate uses the EC2 launch time through EMR termination and excludes
+S3 requests and storage. The failed initial launch provisioned no EC2
+instances.
