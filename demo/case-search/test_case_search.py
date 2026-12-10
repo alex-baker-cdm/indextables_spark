@@ -1,8 +1,10 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from case_search import BASE, choose, config, detect, p95
+from case_search import BASE, COMPARATOR_REASON, choose, config, detect, p95
+from engines import SnowEngine
 
 
 class CaseSearchTest(unittest.TestCase):
@@ -30,9 +32,29 @@ class CaseSearchTest(unittest.TestCase):
                                 "summary": {"parity": True, "p95_ms": 1, "estimated_usd_day": 1}}}
 
         baseline = report("indextables", 10)
-        self.assertTrue(choose(baseline, report("optimized", 5))[0])
-        self.assertFalse(choose(baseline, report("optimized", 5, parity=False))[0])
-        self.assertFalse(choose(baseline, report("optimized", 5, ref="changed"))[0])
+        self.assertTrue(choose(baseline, report("like", 5))[0])
+        self.assertFalse(choose(baseline, report("like", 5, parity=False))[0])
+        self.assertFalse(choose(baseline, report("like", 5, ref="changed"))[0])
+        self.assertEqual(choose(baseline, report("optimized", 5)), (False, COMPARATOR_REASON))
+
+    @patch.dict("os.environ", {"SNOWFLAKE_SUMMARY_TABLE": "test_db.test_schema.test_summary", "SNOWFLAKE_ROLE": "DEMO_LOADER"})
+    @patch("engines.snowflake_connect")
+    def test_snowflake_uses_database_and_schema_from_table(self, connect):
+        engine = SnowEngine(result_cache=True)
+        self.assertEqual(engine.table, "TEST_DB.TEST_SCHEMA.TEST_SUMMARY")
+        connect.assert_called_once_with(database="TEST_DB", schema="TEST_SCHEMA", role="DEMO_LOADER")
+        cursor = connect.return_value.cursor.return_value.__enter__.return_value
+        cursor.execute.assert_called_once_with("ALTER SESSION SET USE_CACHED_RESULT = TRUE", ())
+
+    def test_round_two_candidates_load(self):
+        router = BASE / "router.yaml"
+        candidates = list((BASE / "candidates").glob("*.yaml"))
+        self.assertEqual(len(candidates), 5)
+        for path in candidates:
+            with self.subTest(path=path.name):
+                candidate = config(router, path)
+                self.assertEqual(candidate["text"], "indextables")
+                self.assertNotEqual(candidate, config(router))
 
 
 if __name__ == "__main__":

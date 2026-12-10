@@ -69,14 +69,13 @@ def seed(uri, rows, spark, timeout):
                latency_ms
         FROM trials
     """)
-    with TemporaryDirectory() as work:
-        target = Path(work) / "data"
-        events.repartition(8).write.option("compression", "zstd").parquet(str(target))
-        files = sorted(target.glob("*.parquet"))
-        for path in files:
-            client.upload_file(str(path), bucket, f"{key}/data/{path.name}")
+    events.repartition(max(8, (rows + 999_999) // 1_000_000)).write.option(
+        "compression", "zstd").parquet(f"s3a://{uri[5:]}/data")
+    files = sum(obj["Key"].endswith(".parquet")
+                for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=f"{key}/data/")
+                for obj in page.get("Contents", []))
     client.put_object(Bucket=bucket, Key=f"{key}/manifest.json",
-                      Body=json.dumps({"rows": rows, "generator": 1, "files": len(files), "timeout_ms": timeout}))
+                      Body=json.dumps({"rows": rows, "generator": 1, "files": files, "timeout_ms": timeout}))
 
 
 def manifest(uri):
@@ -146,6 +145,13 @@ class DuckEngine:
             FROM events GROUP BY 1,2,3 ORDER BY 1,2,3
         """).fetchall()
 
+    def scoped_reference(self):
+        return self.conn.execute("""
+            SELECT event_id FROM events
+            WHERE product = 'card' AND CAST(ts AS DATE) = DATE '2026-01-14'
+              AND message LIKE '%processor timeout%' ORDER BY event_id
+        """).fetchall()
+
     def close(self):
         self.conn.close()
 
@@ -168,12 +174,13 @@ class DuckSummaries:
 class SnowEngine:
     mode = "Snowflake"
 
-    def __init__(self):
+    def __init__(self, result_cache=False):
         self.table = self.table_name("SNOWFLAKE_SUMMARY_TABLE")
         try:
-            self.conn = snowflake_connect(database="CAPONE_DEMO",
+            database, schema, _ = self.table.split(".")
+            self.conn = snowflake_connect(database=database, schema=schema,
                                           role=os.getenv("SNOWFLAKE_ROLE", "DEMO_LOADER"))
-            self.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE")
+            self.execute(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if result_cache else 'FALSE'}")
         except Exception as exc:
             self.raise_snow(exc)
 
@@ -186,8 +193,8 @@ class SnowEngine:
     @staticmethod
     def table_name(setting):
         value = os.getenv(setting, "").upper()
-        if not re.fullmatch(r"CAPONE_DEMO\.[A-Z_][A-Z0-9_]*\.[A-Z_][A-Z0-9_]*", value):
-            raise ValueError(f"Set {setting} to CAPONE_DEMO.<demo_schema>.<table>.")
+        if not re.fullmatch(r"[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_]*){2}", value):
+            raise ValueError(f"Set {setting} to <database>.<demo_schema>.<table>.")
         return value
 
     def execute(self, sql, params=()):
@@ -219,26 +226,30 @@ class SnowEngine:
 
 
 class SparkEngine:
-    def __init__(self, uri, jar, workspace):
+    def __init__(self, uri, jar, workspace, master="local[4]"):
         from pyspark.sql import SparkSession
 
         self.uri = uri
         self.prewarmed = set()
-        os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
+        self.query_plans = {}
+        if master.startswith("local"):
+            os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
         session = credentials()
         creds = session.get_credentials().get_frozen_credentials()
-        jars = ",".join(filter(None, (str(jar), os.getenv("CASE_SEARCH_SPARK_EXTRA_JARS"))))
-        builder = (SparkSession.builder.master("local[4]").appName("Payment events")
-                   .config("spark.jars", jars)
+        jars = ",".join(filter(None, (str(jar) if jar else "", os.getenv("CASE_SEARCH_SPARK_EXTRA_JARS"))))
+        builder = (SparkSession.builder.master(master).appName("Payment events")
                    .config("spark.sql.extensions", EXTENSION)
                    .config("spark.ui.enabled", "false")
                    .config("spark.sql.session.timeZone", "UTC")
                    .config("spark.sql.shuffle.partitions", "4")
                    .config("spark.indextables.cache.disk.enabled", "true")
-                   .config("spark.indextables.cache.disk.path", str(workspace / "spark-cache"))
                    .config("spark.indextables.aws.region", session.region_name)
                    .config("spark.indextables.aws.accessKey", creds.access_key)
                    .config("spark.indextables.aws.secretKey", creds.secret_key))
+        if jars:
+            builder = builder.config("spark.jars", jars)
+        if master.startswith("local"):
+            builder = builder.config("spark.indextables.cache.disk.path", str(workspace / "spark-cache"))
         builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
                    .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
                    .config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
@@ -251,16 +262,19 @@ class SparkEngine:
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 
-    def path(self, mode):
-        return f"{self.uri}/companion-{mode}"
+    def path(self, mode, fastfields="hybrid"):
+        suffix = "" if fastfields == "hybrid" else "-parquet-only"
+        return f"{self.uri}/companion-{mode}{suffix}"
 
-    def build(self, mode):
+    def build(self, mode, fastfields="hybrid", target_input_size="2G"):
         if mode not in {"string", "text"}:
             raise ValueError("Invalid description indexing mode.")
         rows = self.spark.sql(f"""
             BUILD INDEXTABLES COMPANION FOR PARQUET '{self.uri}/data'
             INDEXING MODES ('message':'{mode}')
-            AT LOCATION '{self.path(mode)}'
+            FASTFIELDS MODE {fastfields.upper()}
+            TARGET INPUT SIZE {target_input_size}
+            AT LOCATION '{self.path(mode, fastfields)}'
         """).collect()
         return [row.asDict() for row in rows]
 
@@ -280,28 +294,46 @@ class SparkEngine:
             rows.coalesce(1).write.parquet(work + "/rollup")
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
-    def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None):
-        target = self.path(mode)
+    def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
+              reuse=False, fastfields="hybrid", push_scope=True):
+        target = self.path(mode, fastfields)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
             self.prewarmed.add(target)
+        key = (target, phrase, details, day, product, push_scope)
+        frame = self.query_plans.get(key) if reuse else None
+        if frame is None:
+            frame = self.search_frame(target, phrase, details, day, product, push_scope)
+            if reuse:
+                self.query_plans[key] = frame
+        rows = frame.collect()
+        if not push_scope:
+            return [(row.event_id,) for row in rows if row.product == product and row.event_day == day]
+        return [tuple(row) for row in rows]
+
+    def register_index(self, target):
         (self.spark.read.format(PROVIDER).option("spark.indextables.read.mode", "complete")
          .load(target).createOrReplaceTempView("events_index"))
+
+    def search_frame(self, target, phrase, details=False, day=None, product=None, push_scope=True):
+        self.register_index(target)
         columns = ("event_id, CAST(ts AS STRING), product, service, customer_id, payment_id, status, "
                    "error_code, message, payload, latency_ms" if details else "event_id")
+        if not push_scope:
+            columns = "event_id, product, CAST(to_date(ts) AS STRING) AS event_day"
         suffix = " LIMIT 12" if details else ""
         filters = ""
-        if day:
+        if day and push_scope:
             if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
                 raise ValueError("Use YYYY-MM-DD for the event day.")
             filters += f" AND ts >= TIMESTAMP '{day}' AND ts < TIMESTAMP '{day}' + INTERVAL 1 DAY"
-        if product:
+        if product and push_scope:
             if product not in {"card", "bank", "auto"}:
                 raise ValueError("Unknown product.")
             filters += f" AND product = '{product}'"
-        return [tuple(row) for row in self.spark.sql(
+        return self.spark.sql(
             f"""SELECT {columns} FROM events_index WHERE message indexquery '"{phrase}"'{filters} ORDER BY event_id{suffix}"""
-        ).collect()]
+        )
 
     def close(self):
         self.spark.stop()
