@@ -712,7 +712,6 @@ class IndexTables4SparkScanBuilder(
       logger.debug(s"BUILD: Cleared stored filters and IndexQueries for relation: ${System.identityHashCode(relation)}")
     }
 
-    bucketRelation.foreach(V2BucketExpressionRule.clearBucketConfig)
     scan
   }
 

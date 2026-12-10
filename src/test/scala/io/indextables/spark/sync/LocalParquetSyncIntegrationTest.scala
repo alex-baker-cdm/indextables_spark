@@ -467,6 +467,14 @@ class LocalParquetSyncIntegrationTest
       actual.size shouldBe expected.size
       actual shouldBe expected
       spark
+        .sql(
+          """SELECT indextables_date_histogram(ts, '1h') AS bucket, COUNT(*) FROM indexed_timestamp_candidates
+            |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'
+            |GROUP BY indextables_date_histogram(ts, '1h')""".stripMargin
+        )
+        .collect()
+        .toSeq shouldBe expected
+      spark
         .sql("SELECT id FROM indexed_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'")
         .collect()
         .map(_.getLong(0))
