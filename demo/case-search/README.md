@@ -105,6 +105,32 @@ done
 
 Use the cluster instance profile (or provisioned AWS credentials) and EMR's S3A dependencies. For local mode, set `CASE_SEARCH_SPARK_EXTRA_JARS` as above and pass `--jar indextables.jar`; the default master is `local[4]`. The existing 2M fixture can be reused by omitting `--prepare`.
 
+### Run as an EMR step
+
+Use EMR 7.6.0 (Spark 3.5.3) on x86-64. From the repository root, stage the harness at a fresh private prefix in the cluster's region. The cluster instance profile needs read/write access to that prefix; don't copy access keys to the cluster. The primary node needs network access to the Python package index.
+
+```sh
+base=s3://YOUR_PRIVATE_BUCKET/payment-events/emr-scale-run
+work=$(mktemp -d)
+jar=https://maven-central.storage-download.googleapis.com/maven2/io/indextables/indextables_spark/0.5.5_spark_3.5.3/indextables_spark-0.5.5_spark_3.5.3-linux-x86_64-shaded.jar
+curl -fLo "$work/indextables.jar" "$jar"
+git archive --format=tar.gz -o "$work/case-search.tar.gz" HEAD \
+  demo/case-search/case_search.py demo/case-search/engines.py \
+  demo/case-search/scale_benchmark.py demo/support-search/sources.py
+aws s3 cp "$work/" "$base/artifacts/" --recursive
+aws s3 cp demo/case-search/run-emr-scale.sh "$base/artifacts/run-emr-scale.sh"
+```
+
+On the primary node, or via `command-runner.jar` with `ActionOnFailure=TERMINATE_CLUSTER`, run the following shell command with `base` set to the same prefix:
+
+```sh
+runner=$(mktemp)
+aws s3 cp "$base/artifacts/run-emr-scale.sh" "$runner" && \
+  bash "$runner" "$base" 2000000 20000000 200000000
+```
+
+The step runs serially and writes one JSON per successful scale under `results/`. Configure the cluster to terminate after the step or give it an idle timeout as a backstop. Download the results before deleting the benchmark prefix.
+
 Live Snowflake raw text benchmark variants are **not run**: raw events do not belong in Snowflake under the approved design. Adding Search Optimization to summaries would not test raw text, and Snowflake external Parquet tables do not support Search Optimization. A Snowflake raw-search experiment would require a separately approved data placement/catalog path and Enterprise Search Optimization support.
 
 ```sh
