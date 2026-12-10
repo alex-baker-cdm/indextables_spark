@@ -38,7 +38,10 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
         withTempPath { index =>
           val data = createTestData()
             .withColumn("payment_id", col("score").cast("long"))
-            .withColumn("optional_score", when(col("score") =!= 10, col("score")))
+            .withColumn(
+              "optional_score",
+              when(col("score") === 30, lit(0)).when(col("score") =!= 10, col("score"))
+            )
             .coalesce(1)
           data.write.mode(SaveMode.Overwrite).parquet(source)
           if (layout == "regular")
@@ -137,6 +140,29 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
                   (expressions.mkString(", "), actualRows, expected, actual.queryExecution.executedPlan.toString)
               }
               comparisons.filter { case (_, actual, expected, _) => actual != expected } shouldBe empty
+
+              val countAndSum = Seq("COUNT(optional_score)", "SUM(optional_score)")
+              val nullSumCases = for {
+                expressions <- Seq(countAndSum, countAndSum :+ "COUNT(*)", Seq("SUM(optional_score)"))
+                (id, count, sum) <- Seq(
+                  (10, 0L, null),
+                  (20, 1L, java.lang.Long.valueOf(20L)),
+                  (30, 1L, java.lang.Long.valueOf(0L))
+                )
+              } yield {
+                def query(df: DataFrame): DataFrame = df.where(s"payment_id = $id").selectExpr(expressions: _*)
+                val actual                          = query(indexed)
+                actual.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+                val expected = query(raw).collect().toSeq
+                val expectedRow = expressions.size match {
+                  case 1 => Row(sum)
+                  case 2 => Row(count, sum)
+                  case 3 => Row(count, sum, 1L)
+                }
+                expected shouldBe Seq(expectedRow)
+                (expressions.mkString(", "), id, actual.collect().toSeq, expected)
+              }
+              nullSumCases.filter { case (_, _, actual, expected) => actual != expected } shouldBe empty
             }
           }
         }
