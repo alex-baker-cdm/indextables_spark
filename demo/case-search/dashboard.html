@@ -317,9 +317,10 @@ function render(data) {
     .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
   if (w?.parity?.length) el('parity').prepend(add(el('parity'), 'p', 'Probe: ' + w.parity[0].query));
   evidence(add(el('parity'), 'p', ''), [
-    ['Timestamp fix (PR #3)', pr(3)], ['Fix session', session('2779806fabe04a71aa1c69bab2ae752e')],
-    ['Split pruning (PR #6)', pr(6)],
-    ['Pushed COUNT(*) with no matches: NULL → 0 (PR #9, found while profiling the benchmark)', pr(9)],
+    ['PARQUET_ONLY timestamp ranges: standalone and top-level AND fixed; OR/NOT can return wrong rows (PR #3)', pr(3)],
+    ['Fix session', session('2779806fabe04a71aa1c69bab2ae752e')],
+    ['Split pruning and skipped-files counter (PR #6)', pr(6)],
+    ['Global pushed COUNT(*) and standalone COUNT(column): 0, not NULL, on no matches (PR #9, found while profiling the benchmark)', pr(9)],
   ]);
   if (w) {
     add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
@@ -343,7 +344,7 @@ function render(data) {
   rounds.unshift([
     [['Transaction-log listing reuse (PR #7)', pr(7)]],
     'PARQUET_ONLY p50: 664 → 400 ms · p95: 985 → 559 ms (20M rows, 40 runs per config)',
-    'Kept: Reusing unfiltered split metadata cuts transaction-log listings from 4 to 2 per fresh scan.',
+    'Kept: On this plan, reusing unfiltered split metadata cuts native transaction-log listings from 4 to 2 per fresh scan.',
   ], [
     [['Snowflake session reuse (PR #10)', pr(10)]],
     '/api/status p50: 4,262 → 667 ms · p95: 5,341 → 1,154 ms (30 requests per path)',
@@ -352,6 +353,12 @@ function render(data) {
     [['Index mode for count aggregates (PR #8)', pr(8)]],
     'Cold checksum p50: 21.3 s HYBRID vs 3.5 s DISABLED (23 GB, 55M rows on EMR)',
     'Recommendation: For cold checksum workloads using IndexTables, consider FASTFIELDS MODE DISABLED. Profiling the earlier 93 s aggregate found fast-field preparation dominated; DISABLED uses a larger index (3.72 GB vs 3.08 GB in HYBRID).',
+  ]);
+  const firstRejected = rounds.findIndex(row => row[2].startsWith('Rejected:'));
+  rounds.splice(firstRejected < 0 ? rounds.length : firstRejected, 0, [
+    [['Split pruning (PR #6)', pr(6)]],
+    '20M-row PARQUET_ONLY fixture, 40 runs per config: p50 worsened 611 → 662 ms; p95 improved 731 → 706 ms.',
+    'Pruning cuts planned daily splits from 14 to 1 and fixes the dataSkippedFiles counter (0 → 13).',
   ]);
   table('rounds', ['Candidate', 'Before → after', 'Result'], rounds);
   const benchmark = add(el('rounds'), 'p', '');
