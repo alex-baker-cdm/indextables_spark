@@ -12,8 +12,8 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
    “One index mode found nothing; the raw files had 480 matches. The payment incident is planted; the IndexTables bug is real. The watch loop reported the mismatch to C1 demo prep.”
 4. **Catch the optimization** — [Open PR #7](https://github.com/alex-baker-cdm/indextables_spark/pull/7).\
    “After fixing the bug, the Bot found skipping 13 of 14 index files saved no time. Profiling showed four file-list requests per search, three identical; it cut them to two. Searches typically fell from 664 to 400 milliseconds with identical results.”
-5. **Return to the live incident** — `python case_search.py --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank`.\
-   “The alert flagged 868 of 28,000 bank payments. It’s event-driven: the alert prompts C1 demo prep to start three Devins in parallel. Watch their verdicts on one real lead and two decoys.”
+5. **Return to the live incident** — `python case_search.py --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank` → `840 matches (showing 12)`.\
+   “This is event-driven: the alert prompts C1 demo prep to start three Devins in parallel. Once all three report, the Bot records the conclusion: 840 of the 868 failures were routing rejections.”
 
 “Think of the watch loop’s measured event as a VulnHunter finding. The Bot decides what to investigate, sends Devins down separate leads, and uses a failing test to reproduce the bug before fixing it: that’s triage and validation. The pull request puts the proposed fix and evidence in front of a human reviewer; we’d like to partner on red teaming and Devin Security, starting with one approved repo and keeping merge decisions with your team.”
 
@@ -23,7 +23,7 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 - **How was the bug found?** The watch loop compared the index results with raw Parquet and reported the mismatch. [Bug fix](https://github.com/alex-baker-cdm/indextables_spark/pull/3)
 - **Why didn’t pruning make it faster?** Skipping index files didn’t remove the repeated transaction-log listings. [Listing reuse](https://github.com/alex-baker-cdm/indextables_spark/pull/7)
 - **Does IndexTables beat a scan?** Not at median latency on this EMR data and cluster, at any measured size. [Benchmark](https://github.com/alex-baker-cdm/indextables_spark/commit/69d79b24620ecb0be56424a41c758318c5f8574b)
-- **What if the live investigation stalls?** Select **Show rehearsals** on the dashboard, or open the [confirmed routing lead](https://devin-gtm.devinenterprise.com/sessions/3dda91f4c24340f6aa596ef42fee2ede).
+- **What if the live investigation stalls?** Select **Show rehearsals** to reveal the hidden rehearsal, or open the [confirmed routing lead](https://devin-gtm.devinenterprise.com/sessions/3dda91f4c24340f6aa596ef42fee2ede).
 - **What if the dashboard is down?** With AWS sign-in and the Session Manager plugin, run `aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'`, then open [the EC2 dashboard](http://127.0.0.1:18711). Tested from the demo machine only.
 
 [Demo reference: measurements, rehearsal and troubleshooting](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/reference.md)
