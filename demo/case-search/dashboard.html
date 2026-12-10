@@ -189,21 +189,53 @@ function renderTimeline(data) {
   const timeline = el('timeline');
   const expanded = new Set([...timeline.querySelectorAll('details[data-thread][open]')].map(row => row.dataset.thread));
   const expandedFindings = new Set([...timeline.querySelectorAll('details[data-finding][open]')].map(row => row.dataset.finding));
+  const olderOpen = !!timeline.querySelector('details[data-older-rehearsals][open]');
   const flags = (data.rehearsals ?? []).filter(row => row.rehearsal);
   const marked = (ident, ts) => flags.some(row => row.event_id === ident && (!row.ts || Date.parse(row.ts) === Date.parse(ts)));
-  const threads = new Map();
-  function append(key, row, rehearsal) {
-    const group = threads.get(key) ?? {key, current:[], rehearsals:[]};
-    group[rehearsal ? 'rehearsals' : 'current'].push(row);
-    threads.set(key, group);
+  const byIncident = new Map();
+  function append(key, row) {
+    if (!byIncident.has(key)) byIncident.set(key, []);
+    byIncident.get(key).push(row);
   }
   for (const row of data.events) {
     const detail = JSON.parse(row.detail);
     const key = detail.original ?? row.id;
-    append(key, {...row, detail}, marked(row.id, row.ts) || flags.some(flag => flag.event_id === key && !flag.ts));
+    append(key, {...row, detail});
   }
   for (const row of [...data.decisions, ...(data.findings ?? [])]) {
-    append(row.event_id, row, marked(row.event_id, row.ts));
+    if (row.action !== 'rehearsal') append(row.event_id, row);
+  }
+  const threads = [];
+  function addThread(key, history, rehearsal) {
+    if (!history.length) return;
+    const newest = history.at(-1);
+    const opening = history.find(row => row.kind && row.kind !== 'resolved');
+    threads.push({key, history, newest, opening, rehearsal});
+  }
+  for (const [key, rows] of byIncident) {
+    rows.sort((a,b) => -timelineOrder(a,b));
+    const kickoff = row => row.kind === 'payment_failure_spike' && row.detail.planted && row.detail.release;
+    const wholeRehearsal = flags.some(flag => flag.event_id === key && !flag.ts);
+    if (rows.some(kickoff)) {
+      let run = [];
+      function finish() {
+        const opening = run.find(kickoff);
+        addThread(opening ? key + ':' + opening.ts : key, run,
+          wholeRehearsal || !!opening && marked(key, opening.ts));
+      }
+      for (const row of rows) {
+        if (kickoff(row)) {
+          finish();
+          run = [];
+        }
+        run.push(row);
+      }
+      finish();
+    } else {
+      const rehearsal = row => wholeRehearsal || marked(row.id ?? key, row.ts);
+      addThread(key, rows.filter(row => !rehearsal(row)), false);
+      addThread(key + ':rehearsal', rows.filter(rehearsal), true);
+    }
   }
   const show = el('show-rehearsals').checked;
   function renderStep(parent, row) {
@@ -220,14 +252,9 @@ function renderTimeline(data) {
     if (links.length) evidence(add(parent, 'span', ' · '), links);
   }
   timeline.replaceChildren();
-  [...threads.values()].filter(group => group.current.length || (show && group.rehearsals.length))
-    .map(group => {
-      const history = (group.current.length ? group.current : group.rehearsals).sort(timelineOrder);
-      const opening = history.find(row => row.kind && row.kind !== 'resolved');
-      return {...group, history, newest:history[0], opening};
-    }).sort((a,b) => timelineOrder(a.newest,b.newest)).forEach(group => {
-      const {key, newest, opening, history} = group;
-      const item = add(timeline, 'li', '');
+  threads.sort((a,b) => timelineOrder(a.newest,b.newest));
+  function renderThread(parent, {key, newest, opening, history, rehearsal}) {
+      const item = add(parent, 'li', '');
       const thread = add(item, 'details', '');
       thread.dataset.thread = key;
       thread.open = expanded.has(key);
@@ -240,18 +267,27 @@ function renderTimeline(data) {
       const timestamp = add(summary, 'time', displayTime(newest.ts), 'muted');
       timestamp.dateTime = newest.ts;
       add(summary, 'span', ' · ' + (label ? label + ' — ' : '') + investigationStatus(history, opening, newest) +
-        (!group.current.length ? ' (rehearsal)' : ''));
+        (rehearsal ? ' (rehearsal)' : ''));
       const steps = add(thread, 'ul', '');
-      for (const row of history.filter(row => !row.verdict && row.action !== 'conclusion').reverse()) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => !row.verdict && row.action !== 'conclusion' && row.kind !== 'resolved')) renderStep(add(steps, 'li', ''), row);
       for (const row of history.filter(row => row.verdict).sort((a,b) => a.lead - b.lead)) renderStep(add(steps, 'li', ''), row);
-      for (const row of history.filter(row => row.action === 'conclusion').reverse()) renderStep(add(steps, 'li', ''), row);
-      if (show && group.current.length && group.rehearsals.length) {
-        const rehearsals = add(thread, 'details', '');
-        add(rehearsals, 'summary', 'Earlier rehearsals');
-        const list = add(rehearsals, 'ul', '');
-        for (const row of group.rehearsals.sort(timelineOrder)) renderStep(add(list, 'li', ''), row);
-      }
-    });
+      for (const row of history.filter(row => row.action === 'conclusion')) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => row.kind === 'resolved')) renderStep(add(steps, 'li', ''), row);
+  }
+  const rehearsals = threads.filter(thread => thread.rehearsal);
+  const latest = show && (rehearsals.find(thread => thread.history.some(row => row.kind === 'resolved')) ?? rehearsals[0]);
+  for (const thread of threads) {
+    if (!thread.rehearsal || thread === latest) renderThread(timeline, thread);
+  }
+  const older = rehearsals.filter(thread => thread !== latest);
+  if (show && older.length) {
+    const details = add(add(timeline, 'li', ''), 'details', '');
+    details.dataset.olderRehearsals = '';
+    details.open = olderOpen;
+    add(details, 'summary', 'Older rehearsals (' + older.length + ')');
+    const list = add(details, 'ul', '');
+    for (const thread of older) renderThread(list, thread);
+  }
 }
 let lastStatus;
 el('show-rehearsals').addEventListener('change', () => { if (lastStatus) renderTimeline(lastStatus); });
