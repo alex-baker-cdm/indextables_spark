@@ -26,6 +26,8 @@ from watcher import tick
 TEXT_ROUTES = ("like", "optimized", "indextables")
 COMPARATOR_REASON = "Comparator only: materializing raw event text in a structured engine violates the lake-only design."
 BASE = Path(__file__).resolve().parent
+STAGING_SOURCE = DEFAULT_SOURCE.replace("/payment-events/", "/staging/payment-events/", 1)
+STAGING_SUMMARY_TABLE = "CAPONE_DEMO.PAYMENT_EVENTS_STAGING.DAILY_SUMMARY"
 
 
 def config(path, candidate=None):
@@ -403,10 +405,27 @@ def detect(rows):
     return alerts
 
 
+def configure_environment(args):
+    environment = os.getenv("CASE_SEARCH_ENV", "prod")
+    if environment == "staging":
+        if args.source and source_uri(args.source) != STAGING_SOURCE:
+            raise ValueError("Staging requires the dedicated staging source.")
+        args.source = STAGING_SOURCE
+        args.work = args.work or BASE / ".local-staging"
+        os.environ["SNOWFLAKE_SUMMARY_TABLE"] = STAGING_SUMMARY_TABLE
+        if args.command == "watch":
+            args.dry_run = True
+    elif environment == "prod":
+        args.source = source_uri(args.source if args.source is not None else os.getenv("CASE_SEARCH_SOURCE", DEFAULT_SOURCE))
+        args.work = args.work or BASE / ".local"
+    else:
+        raise ValueError("Set CASE_SEARCH_ENV to prod or staging.")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Case search and optimization rounds on one shared S3 dataset.")
-    parser.add_argument("--source", default=os.getenv("CASE_SEARCH_SOURCE", DEFAULT_SOURCE))
-    parser.add_argument("--work", type=Path, default=BASE / ".local")
+    parser.add_argument("--source")
+    parser.add_argument("--work", type=Path)
     parser.add_argument("--jar", type=Path, default=BASE / "indextables.jar")
     parser.add_argument("--index-build", default=os.getenv("CASE_SEARCH_INDEX_BUILD"),
                         help="Displayed IndexTables version or commit; defaults to JAR filename.")
@@ -459,15 +478,20 @@ def main():
         command.add_argument("--output", type=Path)
     round_parser = commands.choices["round"]
     round_parser.add_argument("candidate", type=Path)
-    round_parser.add_argument("--history", type=Path, default=BASE / ".local/history")
+    round_parser.add_argument("--history", type=Path)
     round_parser.add_argument("--pr")
     args = parser.parse_args()
     if args.command == "live" and args.keep and not args.reset:
         live.error("--keep requires --reset")
-    args.source = source_uri(args.source)
+    try:
+        configure_environment(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     args.jar = args.jar.resolve()
     args.index_build = args.index_build or args.jar.name
     args.work = args.work.resolve()
+    if args.command == "round" and args.history is None:
+        args.history = (args.work if os.getenv("CASE_SEARCH_ENV") == "staging" else BASE / ".local") / "history"
     key = hashlib.sha256(args.source.encode()).hexdigest()[:16]
     args.rollup_file = args.rollup_file.resolve() if args.rollup_file else args.work / key / "daily.parquet"
     settings = config(args.config)

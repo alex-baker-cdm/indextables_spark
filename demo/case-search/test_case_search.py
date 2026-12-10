@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -10,13 +11,38 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
-from case_search import BASE, COMPARATOR_REASON, Service, choose, config, detect, p95
+from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, p95
 from dashboard import status_server
 from engines import SnowEngine, SparkEngine
 from sources import snowflake_connect
 
 
 class CaseSearchTest(unittest.TestCase):
+    def test_staging_uses_isolated_resources_and_disables_webhook_delivery(self):
+        args = SimpleNamespace(command="watch", source=None, work=None, dry_run=False)
+        with patch.dict(os.environ, {
+            "CASE_SEARCH_ENV": "staging",
+            "CASE_SEARCH_SOURCE": "s3://example/production",
+            "SNOWFLAKE_SUMMARY_TABLE": "CAPONE_DEMO.PAYMENT_EVENTS_DEMO.DAILY_SUMMARY",
+        }):
+            configure_environment(args)
+            self.assertEqual(args.source, "s3://devin-capone-support-search-438468714515/staging/payment-events/v1")
+            self.assertEqual(args.work, BASE / ".local-staging")
+            self.assertEqual(os.environ["SNOWFLAKE_SUMMARY_TABLE"], "CAPONE_DEMO.PAYMENT_EVENTS_STAGING.DAILY_SUMMARY")
+            self.assertTrue(args.dry_run)
+            args.source = "s3://example/production"
+            with self.assertRaisesRegex(ValueError, "dedicated staging source"):
+                configure_environment(args)
+
+    def test_unset_environment_preserves_existing_source_and_delivery(self):
+        args = SimpleNamespace(command="watch", source=None, work=None, dry_run=False)
+        with patch.dict(os.environ, {"CASE_SEARCH_SOURCE": "s3://example/production"}, clear=True):
+            configure_environment(args)
+            self.assertNotIn("SNOWFLAKE_SUMMARY_TABLE", os.environ)
+        self.assertEqual(args.source, "s3://example/production")
+        self.assertEqual(args.work, BASE / ".local")
+        self.assertFalse(args.dry_run)
+
     def test_search_count_uses_uncapped_scoped_frame(self):
         engine = Mock()
         engine.path.return_value = "companion"
