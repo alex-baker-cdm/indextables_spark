@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Support case search · IndexTables demo</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='demo.js') }}" defer></script>
+</head>
+<body>
+<header class="hero">
+  <div class="frame">
+    <p class="eyebrow">INDEXTABLES · SYNTHETIC DATA DEMO</p>
+    <h1>Support case search</h1>
+    <p>A new batch starts parallel work. Your cases become searchable only when the index and reference agree.</p>
+    <p class="source">{{ source }}</p>
+  </div>
+</header>
+<main class="frame">
+  <section class="card" aria-labelledby="batch-title">
+    <h2 id="batch-title">Add a batch</h2>
+    <form id="drop" novalidate>
+      <div class="field">
+        <label for="seed">Batch seed</label>
+        <input id="seed" name="seed" type="number" min="0" max="1000000" value="42" required aria-describedby="seed-help">
+        <p id="seed-help" class="hint">Use the same seed to generate the same case descriptions.</p>
+      </div>
+      <button class="primary" type="submit">Drop new batch</button>
+    </form>
+    <p id="notice" role="status"></p>
+  </section>
+  <section class="card" aria-labelledby="runs-title">
+    <h2 id="runs-title">Run ledger</h2>
+    <p id="run-summary" class="hint" aria-live="polite">No batches yet.</p>
+    <div id="runs"></div>
+  </section>
+  <section class="card" aria-labelledby="search-title">
+    <h2 id="search-title">Search published cases</h2>
+    <p class="hint">Search runs against the latest batch that passed parity. Try “delayed shipment”.</p>
+    <form id="search" role="search">
+      <div class="field">
+        <label for="query">Words to find</label>
+        <input id="query" name="query" value="delayed shipment" maxlength="200" required>
+      </div>
+      <button type="submit">Search</button>
+    </form>
+    <p id="search-summary" role="status"></p>
+    <ul id="results"></ul>
+  </section>
+</main>
+</body>
+</html>
