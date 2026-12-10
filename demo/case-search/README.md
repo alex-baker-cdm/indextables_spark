@@ -1,6 +1,6 @@
 # Payment event investigation and optimization
 
-**Snowflake answers what changed; IndexTables helps explain why.** Spark generates synthetic app and payment events, writes Parquet to S3 and builds an IndexTables companion index. A separate Spark rollup produces 84 daily product/service rows. Only these summaries go to Snowflake; DuckDB serves them locally by default as the labelled Snowflake stand-in. Raw messages and payloads never go to Snowflake.
+**Snowflake answers what changed; IndexTables helps explain why.** Spark generates synthetic app and payment events, writes Parquet to S3 and builds an IndexTables companion index. A separate Spark rollup produces 84 daily product/service rows. Only these summaries go to Snowflake, the default structured store. Raw messages and payloads never go to Snowflake.
 
 ## Set up and run
 
@@ -21,6 +21,16 @@ python -c "import duckdb; duckdb.execute('INSTALL httpfs'); duckdb.execute('INST
 ```
 
 The DuckDB runtime needs both signed extensions installed. If the default downloader cannot reach its repository, download the platform-specific `.duckdb_extension.gz` files for DuckDB 1.4.4 from `https://extensions.duckdb.org/v1.4.4/`, decompress them into one directory and set `DUCKDB_EXTENSION_DIR` to that directory.
+
+For the trial account, export these values in addition to the provisioned `SNOWFLAKE_USER`, `SNOWFLAKE_PRIVATE_KEY` and `SNOWFLAKE_PRIVATE_KEY_FILE_PWD`:
+
+```sh
+export SNOWFLAKE_ACCOUNT=LRJKZKX-NT19420
+export SNOWFLAKE_WAREHOUSE=COMPUTE_WH
+export SNOWFLAKE_SUMMARY_TABLE=CAPONE_DEMO.PAYMENT_EVENTS_DEMO.DAILY_SUMMARY
+```
+
+Set the account explicitly if your stored environment still points to the suspended account. The adapter sends the decrypted key as DER bytes and defaults to role `DEMO_LOADER`. `rollup` replaces the rows in the configured table: use only the dedicated demo table. To rehearse without Snowflake, put `--local` before the command (e.g. `python case_search.py --local rollup`). That runs the same summary queries in DuckDB, the Snowflake stand-in, without connecting to Snowflake.
 
 ```sh
 export CASE_SEARCH_SOURCE=s3://YOUR_PRIVATE_BUCKET/payment-events/your-run
@@ -43,7 +53,7 @@ python case_search.py search-events 'gateway upgrade' --day 2026-01-14 --product
 
 `detect` compares each product/service/day to its prior mean after at least three prior days. It alerts for a failure rate of at least 1% and at least 3× baseline. Search returns up to 12 representative raw records, including status, error code, latency and gateway payload. The alert identifies the product, service and day; the event samples provide the evidence.
 
-Point the long-running Devin at the JSON alert as the event. Fan out three child sessions, one per hypothesis above, and ask each to report supporting **and** disconfirming evidence. Retry-queue and upgrade messages are successful events, not payment causes. The processor timeout samples show the gateway cut off a 350 ms response at 200 ms. A fix raises the demo's `gateway_timeout_ms` above 350 in `payment-service.yaml`; rerun seed/rollup/detect under another prefix and show that the spike disappears without changing the underlying simulated latency. The lead opens the fix PR with before/after evidence. This is a synthetic incident and configuration, not a real processor or payment system.
+Point the long-running Devin at the JSON alert as the event. Fan out three child sessions, one per hypothesis above, and ask each to report supporting **and** disconfirming evidence. Retry-queue and upgrade messages are successful events, not payment causes. The processor timeout samples show the gateway cut off a 350 ms response at 200 ms. A fix raises the demo's `gateway_timeout_ms` above 350 in `payment-service.yaml`; rerun seed/rollup/detect with `--local` under another prefix to show that the spike disappears without changing simulated latency or replacing the live Snowflake summaries. The lead opens the fix PR with before/after evidence. This is a synthetic incident and configuration, not a real processor or payment system.
 
 ## Background optimization
 
@@ -60,13 +70,40 @@ The benchmark does one untimed parity pass per variant, then interleaves queries
 
 A round accepts one YAML override or a trusted git patch against the Python files in this directory. It benchmarks baseline and candidate in separate processes/workspaces, without changing the checkout. It rejects parity failures and holds the dataset and cost assumptions fixed; a candidate is kept only if it improves combined p95 or estimated cost without worsening the other. The round does not apply or deploy the winner. Pass `--pr URL` when known. JSONL records result sets' parity, timings, comparison and decision; Markdown shows the trend.
 
-Each new slow pattern/alert starts a round. Parallel Devin sessions test one hypothesis each (e.g. router, IndexTables cache or DuckDB thread budget); the lead serially reruns finalists, opens a PR for the winner, and keeps rejected results in history. Repeat over hours to build a real trend, not a fabricated week of runs. Session orchestration is manual; no Devin API key is required. Spark jobs, not candidate bots, own index construction and rollups.
+Each new slow pattern/alert starts a round. Parallel Devin sessions test one hypothesis each; the lead serially reruns finalists, opens a PR for the winner, and keeps rejected results in history. Repeat over hours to build a real trend, not a fabricated week of runs. Session orchestration is manual; no Devin API key is required. Spark jobs, not candidate bots, own index construction and rollups.
+
+From round 2 onward, FTS remains a measured comparator, even if it is fastest, but cannot be kept as a route because it materializes raw messages in a structured store. Round 1 is unchanged. To test a lake-only candidate, run `python case_search.py round candidates/<file>.yaml`:
+
+| Candidate | Tests |
+| --- | --- |
+| `reuse-index-plan.yaml` | Reuses the analysed DataFrame in the existing Spark session across identical requests, without caching output rows. Scope plan lifetime to one service instance. |
+| `scoped-timeout-search.yaml` | Pushes date/product filters into the IndexTables SQL for the same scoped workload measured in both variants. Baseline filters the collected rows in Python. |
+| `parquet-fastfields.yaml` | Uses a separately built Parquet-only fast-field companion. An operator runs `build-index --mode text` with a full router config set to `fastfields: parquet_only` before the round; the round never builds an index. |
+| `prewarm-index.yaml` | Prewarms the existing companion; benchmark excludes prewarm time and measures steady-state requests. |
+| `snowflake-result-cache.yaml` | Allows Snowflake to reuse unchanged summary results in its own session. Run against Snowflake, not `--local`; it does not change warehouse settings or shared tables. |
+
+The demo companion has one split, so a split-merge candidate would be a no-op on this fixture.
 
 See the [recorded rehearsal round](history/README.md) and its [raw measurements](history/rounds.jsonl). This is one observed round, not a production recommendation or a long-running history yet.
 
-## Optional live Snowflake
+## Benchmark scope
 
-Use a copy of `router.yaml` with `structured: snowflake`, and pass it as `--config PATH` before the command. Use the X-Small warehouse and `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_PRIVATE_KEY` and `SNOWFLAKE_PRIVATE_KEY_FILE_PWD`. The adapter decrypts the PEM and sends DER bytes; role defaults to `DEMO_LOADER`. Set `SNOWFLAKE_SUMMARY_TABLE=HEPPNER_DEMO.PAYMENT_EVENTS_DEMO.DAILY_SUMMARY`; the new schema in that existing database must be provisioned by a role with permission. Never point this at a shared table: `rollup` replaces the summary rows. Account suspension (000666) is reported explicitly. This adapter was not verified against a live account.
+For a like-for-like scale test use `scale_benchmark.py`. Both routes run in one Spark session and return the same count, ID sum and ID bounds. Use an unused prefix for `--prepare`; preparation is a Spark operator job, not an optimization candidate. On EMR with Spark 3.5.x / Scala 2.12 and x86-64, from this directory on the primary node:
+
+```sh
+python3 -m pip install --user boto3 duckdb PyYAML
+export AWS_REGION=us-east-1
+base=s3://YOUR_PRIVATE_BUCKET/payment-events/emr-rehearsal
+jar=https://repo.maven.apache.org/maven2/io/indextables/indextables_spark/0.5.5_spark_3.5.3/indextables_spark-0.5.5_spark_3.5.3-linux-x86_64-shaded.jar
+curl -fLo indextables.jar "$jar"
+for rows in 2000000 20000000 200000000; do
+  spark-submit --master yarn --deploy-mode client --jars "$PWD/indextables.jar" \
+    scale_benchmark.py --master yarn --source "$base/$rows" --rows "$rows" \
+    --prepare --output "$base/results/$rows.json"
+done
+```
+
+Use the cluster instance profile (or provisioned AWS credentials) and EMR's S3A dependencies. For local mode, set `CASE_SEARCH_SPARK_EXTRA_JARS` as above and pass `--jar indextables.jar`; the default master is `local[4]`. The existing 2M fixture can be reused by omitting `--prepare`.
 
 Live Snowflake raw text benchmark variants are **not run**: raw events do not belong in Snowflake under the approved design. Adding Search Optimization to summaries would not test raw text, and Snowflake external Parquet tables do not support Search Optimization. A Snowflake raw-search experiment would require a separately approved data placement/catalog path and Enterprise Search Optimization support.
 

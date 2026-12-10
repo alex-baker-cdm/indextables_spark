@@ -1,8 +1,12 @@
-structured: duckdb
+structured: snowflake
 text: indextables
 summary: structured
 index_mode: text
 prewarm: false
+reuse_index_plan: false
+scope_timeout_search: false
+fastfields: hybrid
+snowflake_result_cache: false
 duckdb_threads: 1
 queries_per_day: 10000
 hourly_usd:
