@@ -29,7 +29,7 @@ import org.apache.spark.sql.connector.read.{
   SupportsPushDownV2Filters
 }
 import org.apache.spark.sql.sources.{Filter, IsNotNull, IsNull, StringContains, StringEndsWith, StringStartsWith}
-import org.apache.spark.sql.types.StructType
+import org.apache.spark.sql.types.{StructType, TimestampType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.SparkSession
 
@@ -1282,6 +1282,10 @@ class IndexTables4SparkScanBuilder(
   private lazy val isCompanionMode: Boolean =
     effectiveConfig.contains("spark.indextables.companion.parquetTableRoot")
 
+  private lazy val hasParquetOnlyCompanionSplits: Boolean =
+    isCompanionMode &&
+      transactionLog.listFilesWithAllFilters(Seq.empty, Seq.empty).exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
+
   // Configuration helpers for string pattern filter pushdown
   // Helper to get config value from both options (reader options) and config (session config)
   private def getConfigValue(key: String): Option[String] =
@@ -1386,6 +1390,11 @@ class IndexTables4SparkScanBuilder(
       return false
     }
 
+    if (requiresSparkTimestampRange(attribute)) {
+      logger.debug(s"Timestamp range on '$attribute' requires native fast fields in companion splits — deferring to Spark")
+      return false
+    }
+
     val fieldTypeKey = s"spark.indextables.indexing.typemap.${attribute.toLowerCase}"
     effectiveConfig.get(fieldTypeKey) match {
       case Some(mode) => io.indextables.spark.util.IndexingModes.supportsRangeQuery(mode)
@@ -1398,6 +1407,40 @@ class IndexTables4SparkScanBuilder(
           case _ => true // Non-tokenized or unknown — assume supports range query
         }
     }
+  }
+
+  private def requiresSparkTimestampRange(attribute: String): Boolean =
+    schema.fields.exists(field => field.name.equalsIgnoreCase(attribute) && field.dataType == TimestampType) &&
+      hasParquetOnlyCompanionSplits && !getPartitionColumns().contains(attribute)
+
+  private def isDeferredTimestampRange(filter: Filter): Boolean = {
+    import org.apache.spark.sql.sources._
+    filter match {
+      case GreaterThan(attribute, _)        => requiresSparkTimestampRange(attribute)
+      case GreaterThanOrEqual(attribute, _) => requiresSparkTimestampRange(attribute)
+      case LessThan(attribute, _)           => requiresSparkTimestampRange(attribute)
+      case LessThanOrEqual(attribute, _)    => requiresSparkTimestampRange(attribute)
+      case _                                => false
+    }
+  }
+
+  private def removeDeferredTimestampRanges(queries: Seq[Any]): Array[Any] = {
+    // Catalyst leaves Spark conjuncts in the plan even when it copies them into a mixed IndexQuery tree.
+    // Do not remove predicates from under OR or NOT, where they aren't independently applied by Spark.
+    def strip(filter: MixedBooleanFilter): Option[MixedBooleanFilter] = filter match {
+      case MixedAndFilter(left, right) =>
+        (strip(left), strip(right)) match {
+          case (Some(l), Some(r)) => Some(MixedAndFilter(l, r))
+          case (l, r)             => l.orElse(r)
+        }
+      case MixedSparkFilter(filter) if isDeferredTimestampRange(filter) => None
+      case other                                                       => Some(other)
+    }
+
+    queries.flatMap {
+      case filter: MixedBooleanFilter => strip(filter)
+      case other                      => Some(other)
+    }.toArray
   }
 
   /**
@@ -1467,7 +1510,7 @@ class IndexTables4SparkScanBuilder(
         if (storedQueries.nonEmpty) {
           logger.debug(s"EXTRACT DEBUG: Found ${storedQueries.length} IndexQuery filters from relation storage")
           storedQueries.foreach(q => logger.debug(s"  - Relation IndexQuery: $q"))
-          val result = storedQueries.toArray
+          val result = removeDeferredTimestampRanges(storedQueries)
           // CRITICAL: Validate IndexQuery syntax on driver before tasks are created
           // Clear cache on failure to prevent stale errors from persisting to future queries
           try
@@ -1491,7 +1534,7 @@ class IndexTables4SparkScanBuilder(
         if (registryQueries.nonEmpty) {
           logger.debug(s"EXTRACT DEBUG: Found ${registryQueries.length} IndexQuery filters from registry as fallback")
           registryQueries.foreach(q => logger.debug(s"  - Registry IndexQuery: $q"))
-          val result = registryQueries.toArray
+          val result = removeDeferredTimestampRanges(registryQueries)
           // CRITICAL: Validate IndexQuery syntax on driver before tasks are created
           validateIndexQueryFilters(result)
           return result
