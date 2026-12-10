@@ -47,7 +47,7 @@ class AgentState:
     def write(self, name, record):
         if self.snow:
             table = self.table(name)
-            values = [self.source, *(record.get(k) for k, _ in TABLES[name])]
+            values = [self.source, *self.values(name, record)]
             self.snow.execute(f"INSERT INTO {table} VALUES ({', '.join('?' for _ in values)})", tuple(values))
         else:
             self.work.mkdir(parents=True, exist_ok=True)
@@ -59,6 +59,11 @@ class AgentState:
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, indent=2) + "\n")
         temporary.replace(path)
+
+    @staticmethod
+    def values(name, record):
+        return [("TIMESTAMP_TZ", datetime.fromisoformat(record[key])) if kind == "TIMESTAMP_TZ"
+                else record.get(key) for key, kind in TABLES[name]]
 
     def recent(self, name, limit=2000):
         if self.snow:
@@ -105,7 +110,7 @@ class AgentState:
         if self.pending:
             if self.snow:
                 table = self.table("QUERY_TELEMETRY")
-                rows = [(self.source, *(record[k] for k, _ in TABLES["QUERY_TELEMETRY"])) for record in self.pending]
+                rows = [(self.source, *self.values("QUERY_TELEMETRY", record)) for record in self.pending]
                 with self.snow.conn.cursor() as cursor:
                     cursor.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             else:

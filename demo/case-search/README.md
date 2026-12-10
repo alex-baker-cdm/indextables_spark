@@ -55,8 +55,6 @@ python case_search.py search-events 'gateway upgrade' --day 2026-01-14 --product
 
 Point the long-running Devin at the JSON alert as the event. Fan out three child sessions, one per hypothesis above, and ask each to report supporting **and** disconfirming evidence. Retry-queue and upgrade messages are successful events, not payment causes. The processor timeout samples show the gateway cut off a 350 ms response at 200 ms. A fix raises the demo's `gateway_timeout_ms` above 350 in `payment-service.yaml`; rerun seed/rollup/detect with `--local` under another prefix to show that the spike disappears without changing simulated latency or replacing the live Snowflake summaries. The lead opens the fix PR with before/after evidence. This is a synthetic incident and configuration, not a real processor or payment system.
 
-## Background optimization
-
 ## Live kickoff and decisions
 
 The measurement loop never makes fixes or starts sessions. **C1 demo prep** receives an event, decides what to do, and dispatches investigators or tuning Devins. On the host running the loop, use the same `--work`, dataset and credentials for every command:

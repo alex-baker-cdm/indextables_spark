@@ -163,14 +163,16 @@ class Service:
                                   push_scope=self.settings["scope_timeout_search"]))
 
     def close(self):
-        if self.state:
-            self.state.flush()
-        if self.structured:
-            self.structured.close()
-        if self.spark:
-            self.spark.close()
-        if self.summaries:
-            self.summaries.close()
+        try:
+            if self.state:
+                self.state.flush()
+        finally:
+            if self.structured:
+                self.structured.close()
+            if self.spark:
+                self.spark.close()
+            if self.summaries:
+                self.summaries.close()
 
 
 @contextmanager
