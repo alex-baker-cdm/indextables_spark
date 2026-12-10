@@ -1,0 +1,379 @@
+import argparse
+import hashlib
+import json
+import math
+import os
+import random
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import yaml
+
+from engines import DEFAULT_SOURCE, PHRASES, SUMMARY_COLUMNS, DuckEngine, DuckSummaries, SnowEngine, SparkEngine, manifest, seed, source_uri
+
+
+TEXT_ROUTES = ("like", "optimized", "indextables")
+BASE = Path(__file__).resolve().parent
+
+
+def config(path, candidate=None):
+    settings = yaml.safe_load(path.read_text())
+    if candidate:
+        patch = yaml.safe_load(candidate.read_text())
+        if not isinstance(patch, dict) or not set(patch) <= set(settings):
+            raise ValueError("Candidate YAML must override known router settings.")
+        settings = {**settings, **patch}
+    if (settings["structured"] not in ("duckdb", "snowflake") or settings["text"] not in TEXT_ROUTES
+            or settings["summary"] != "structured" or settings["index_mode"] not in ("string", "text")
+            or type(settings["prewarm"]) is not bool):
+        raise ValueError("Unsupported router settings.")
+    if type(settings["duckdb_threads"]) is not int or not 1 <= settings["duckdb_threads"] <= 16:
+        raise ValueError("duckdb_threads must be an integer in [1, 16].")
+    for rate in [settings["queries_per_day"], *(settings["hourly_usd"][name] for name in (*TEXT_ROUTES, "structured"))]:
+        if not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0:
+            raise ValueError("Cost settings must be finite and nonnegative.")
+    return settings
+
+
+class Service:
+    def __init__(self, args, settings):
+        self.args, self.settings = args, settings
+        self.structured = self.spark = None
+        self.summaries = None
+        key = hashlib.sha256(args.source.encode()).hexdigest()[:16]
+        self.workspace = args.work / key
+        self.workspace.mkdir(parents=True, exist_ok=True)
+
+    def warehouse(self):
+        if self.structured is None:
+            self.structured = DuckEngine(self.workspace / "fts.duckdb", self.args.source,
+                                         self.settings["duckdb_threads"])
+        return self.structured
+
+    def summary_store(self):
+        if self.summaries is None:
+            if self.settings["structured"] == "duckdb":
+                self.summaries = DuckSummaries(self.args.rollup_file, self.settings["duckdb_threads"])
+            else:
+                self.summaries = SnowEngine()
+        return self.summaries
+
+    def index(self):
+        if self.spark is None:
+            self.spark = SparkEngine(self.args.source, self.args.jar, self.workspace)
+        return self.spark
+
+    def prepare(self, route):
+        if route == "optimized":
+            self.warehouse().prepare_fts()
+        elif route == "indextables":
+            self.index()
+        else:
+            self.summary_store() if route == "structured" else self.warehouse()
+
+    def query(self, kind, phrase=None, route=None, mode=None):
+        route = route or self.settings[kind]
+        if kind == "summary":
+            return self.summary_store().summary()
+        if kind == "text" and phrase not in PHRASES:
+            raise ValueError("Choose one of the benchmark fixture phrases.")
+        if route == "indextables":
+            return self.index().query(mode or self.settings["index_mode"], phrase, self.settings["prewarm"])
+        return self.warehouse().query(route, kind, phrase)
+
+    def close(self):
+        if self.structured:
+            self.structured.close()
+        if self.spark:
+            self.spark.close()
+        if self.summaries:
+            self.summaries.close()
+
+
+@contextmanager
+def open_service(args, settings):
+    service = Service(args, settings)
+    try:
+        yield service
+    finally:
+        service.close()
+
+
+def p95(values):
+    return sorted(values)[math.ceil(len(values) * .95) - 1]
+
+
+def benchmark(service, iterations):
+    settings = service.settings
+    names = {
+        "like": "DuckDB LIKE over raw S3 (plain structured-search comparator)",
+        "optimized": "DuckDB FTS (local Search Optimization analogue; derived index)",
+        "indextables": "IndexTables companion",
+        "structured": "DuckDB summary (Snowflake stand-in)",
+    }
+    if settings["structured"] == "snowflake":
+        names["structured"] = "Snowflake summary"
+    # Include a correctly configured index in every shootout, even if the active route is misconfigured.
+    variants = [(name, name, "text", None) for name in TEXT_ROUTES]
+    if settings["index_mode"] != "text":
+        variants.append(("configured_index", "indextables", "text", settings["index_mode"]))
+    variants.append(("summary", "structured", "summary", None))
+    reference = {phrase: service.query("text", phrase, "like") for phrase in PHRASES}
+    expected_summary = service.warehouse().reference_summary()
+    metrics, samples = {}, {}
+    for name, route, kind, mode in variants:
+        entry = metrics[name] = {"label": names[route], "kind": kind, "route": route}
+        if mode:
+            entry["index_mode"] = mode
+        try:
+            service.prepare(route)
+            check = PHRASES if kind == "text" else (None,)
+            # One untimed pass over each query per variant; excludes index build and JVM startup.
+            correctness = {}
+            for phrase in check:
+                expected = reference[phrase] if phrase else expected_summary
+                actual = service.query(kind, phrase, route, mode or "text")
+                correctness[phrase or "summary"] = {"expected": len(expected), "actual": len(actual),
+                                                    "identical": actual == expected}
+            entry["correctness"] = correctness
+            entry["parity"] = all(record["identical"] for record in correctness.values())
+            samples[name] = []
+        except Exception as exc:
+            entry["unavailable"] = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
+    for i in range(iterations):
+        scheduled = variants.copy()
+        random.Random(i).shuffle(scheduled)
+        for name, route, kind, mode in scheduled:
+            if name not in samples:
+                continue
+            phrase = PHRASES[i % len(PHRASES)] if kind == "text" else None
+            start = time.perf_counter()
+            service.query(kind, phrase, route, mode or "text")
+            samples[name].append(time.perf_counter() - start)
+    for name, values in samples.items():
+        entry = metrics[name]
+        entry["p95_ms"] = round(1000 * p95(values), 3)
+        entry["mean_ms"] = round(1000 * sum(values) / len(values), 3)
+        storage = service.warehouse().index_bytes() if name == "optimized" else 0
+        entry["local_index_bytes"] = storage
+        entry["estimated_usd_day"] = round(sum(values) / len(values) * settings["queries_per_day"]
+                                            * settings["hourly_usd"][entry["route"]] / 3600
+                                            + storage / 1e9 * .023 / 30, 6)
+        entry["samples"] = len(values)
+    eligible = [name for name in TEXT_ROUTES if metrics[name].get("parity") and name in samples]
+    winner = min(eligible, key=lambda name: (metrics[name]["p95_ms"], metrics[name]["estimated_usd_day"]), default=None)
+    selected = "configured_index" if settings["text"] == "indextables" and settings["index_mode"] != "text" else settings["text"]
+    return {"at": datetime.now(timezone.utc).isoformat(), "source": service.args.source,
+            "dataset": manifest(service.args.source), "structured_engine": settings["structured"],
+            "iterations": iterations, "settings": settings, "selected_text": selected,
+            "fastest_text": winner, "fastest_label": names[winner] if winner else "None passed",
+            "reference_sha256": hashlib.sha256(json.dumps([reference, expected_summary]).encode()).hexdigest(),
+            "code_sha256": hashlib.sha256(b"".join((BASE / name).read_bytes()
+                                                    for name in ("case_search.py", "engines.py"))).hexdigest(),
+            "snowflake_raw_search": "not run: Snowflake stores daily summaries only", "metrics": metrics}
+
+
+def choose(before, after):
+    if any(before[key] != after[key] for key in ("source", "dataset", "reference_sha256")):
+        return False, "Candidate changed the dataset or reference results."
+    def selected(report):
+        return [report["metrics"][report["selected_text"]], report["metrics"]["summary"]]
+    old, new = selected(before), selected(after)
+    if before["settings"] == after["settings"] and before.get("code_sha256") == after.get("code_sha256"):
+        return False, "No change to routing, runtime settings or code."
+    if not all(entry.get("parity") and "p95_ms" in entry for entry in new):
+        return False, "Candidate did not return identical results or was unavailable."
+    if not all(entry.get("parity") and "p95_ms" in entry for entry in old):
+        return True, "Candidate restores correctness to the selected routes."
+    def score(entries, key):
+        return sum(entry[key] for entry in entries)
+    old_p95, new_p95 = (score(entries, "p95_ms") for entries in (old, new))
+    old_cost, new_cost = (score(entries, "estimated_usd_day") for entries in (old, new))
+    if new_p95 < old_p95 and new_cost <= old_cost:
+        return True, "Lower combined p95 without higher estimated query cost; parity passed."
+    if new_p95 <= old_p95 and new_cost < old_cost:
+        return True, "Lower estimated query cost without higher combined p95; parity passed."
+    return False, "Candidate did not improve the two-number score without a trade-off."
+
+
+def run_round(args):
+    base = config(args.config)
+    candidate = args.candidate.resolve()
+    is_patch = candidate.suffix in (".patch", ".diff")
+    updated = base if is_patch else config(args.config, candidate)
+    if any(base[key] != updated[key] for key in ("structured", "queries_per_day", "hourly_usd")):
+        raise ValueError("A round must keep the structured engine and cost assumptions fixed.")
+    args.work.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="round-", dir=args.work) as temp:
+        root = Path(temp)
+        demo = root / "demo/case-search"
+        demo.mkdir(parents=True)
+        for name in ("case_search.py", "engines.py", "router.yaml"):
+            shutil.copyfile(BASE / name, demo / name)
+        sibling = root / "demo/support-search"
+        sibling.mkdir()
+        shutil.copyfile(BASE.parent / "support-search/sources.py", sibling / "sources.py")
+        if is_patch:
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "apply", "--include=demo/case-search/*.py", str(candidate)],
+                           cwd=root, check=True)
+        reports = []
+        for program, settings, name in ((BASE, base, "before"), (demo, updated, "after")):
+            configuration = root / f"{name}.yaml"
+            configuration.write_text(yaml.safe_dump(settings))
+            output = root / f"{name}.json"
+            subprocess.run([sys.executable, str(program / "case_search.py"), "--source", args.source,
+                            "--work", str(root / name), "--jar", str(args.jar), "--rollup-file", str(args.rollup_file),
+                            "--config", str(configuration), "bench", "--iterations", str(args.iterations),
+                            "--output", str(output)], check=True)
+            reports.append(json.loads(output.read_text()))
+    before, after = reports
+    kept, reason = choose(before, after)
+    record = {"at": after["at"], "candidate": candidate.name,
+              "candidate_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
+              "kept": kept, "reason": reason, "pr": args.pr, "before": before, "after": after}
+    history(args.history, record)
+    result(args.output, record)
+
+
+def result(path, value):
+    if path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value, indent=2) + "\n")
+    else:
+        print(json.dumps(value, indent=2))
+
+
+def history(path, record):
+    path.mkdir(parents=True, exist_ok=True)
+    journal = path / "rounds.jsonl"
+    with journal.open("a") as stream:
+        stream.write(json.dumps(record) + "\n")
+    lines = ["# Measured optimization rounds", "",
+             "| UTC | Candidate | Text p95 before → after | Summary p95 before → after | Est. USD/day before → after | Fastest text route | Decision | PR |",
+             "|---|---|---:|---:|---:|---|---|---|"]
+    for line in journal.read_text().splitlines():
+        event = json.loads(line)
+        before, after = event["before"], event["after"]
+        def selected(report, metric):
+            return report["metrics"][report["selected_text"]].get(metric, "—")
+        def cell(value):
+            return str(value).replace("|", "\\|").replace("\n", " ")
+        lines.append("| " + " | ".join(map(cell, [
+            event["at"], event["candidate"],
+            f"{selected(before, 'p95_ms')} → {selected(after, 'p95_ms')} ms",
+            f"{before['metrics']['summary'].get('p95_ms', '—')} → {after['metrics']['summary'].get('p95_ms', '—')} ms",
+            f"{selected(before, 'estimated_usd_day')} → {selected(after, 'estimated_usd_day')} (text)",
+            after["fastest_label"], ("Kept" if event["kept"] else "Rejected") + ": " + event["reason"],
+            event["pr"] or "—",
+        ])) + " |")
+    (path / "README.md").write_text("\n".join(lines) + "\n")
+
+
+def detect(rows):
+    alerts = []
+    for day, product, service, attempted, failed, rate, latency in rows:
+        previous = [row[5] for row in rows if row[0] < day and row[1:3] == (product, service)]
+        if not attempted or len(previous) < 3:
+            continue
+        baseline = sum(previous) / len(previous)
+        if rate >= .01 and rate >= 3 * baseline:
+            alerts.append({"event": "payment_failure_spike", "day": day, "product": product,
+                           "service": service, "attempted": attempted, "failed": failed,
+                           "failure_rate": rate, "baseline_rate": baseline, "p95_latency_ms": latency})
+    return alerts
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Case search and optimization rounds on one shared S3 dataset.")
+    parser.add_argument("--source", default=os.getenv("CASE_SEARCH_SOURCE", DEFAULT_SOURCE))
+    parser.add_argument("--work", type=Path, default=BASE / ".local")
+    parser.add_argument("--jar", type=Path, default=BASE / "indextables.jar")
+    parser.add_argument("--config", type=Path, default=BASE / "router.yaml")
+    parser.add_argument("--rollup-file", type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    seeder = commands.add_parser("seed")
+    seeder.add_argument("--rows", type=int, default=2_000_000)
+    seeder.add_argument("--payment-config", type=Path, default=BASE / "payment-service.yaml")
+    commands.add_parser("rollup")
+    detector = commands.add_parser("detect")
+    detector.add_argument("--output", type=Path, required=True)
+    raw = commands.add_parser("search-events")
+    raw.add_argument("phrase", choices=PHRASES)
+    raw.add_argument("--day")
+    raw.add_argument("--product", choices=("card", "bank", "auto"))
+    builder = commands.add_parser("build-index")
+    builder.add_argument("--mode", choices=("string", "text", "both"), default="both")
+    query = commands.add_parser("query")
+    query.add_argument("kind", choices=("text", "summary"))
+    query.add_argument("phrase", nargs="?", choices=PHRASES)
+    for action in ("bench", "round"):
+        command = commands.add_parser(action)
+        command.add_argument("--iterations", type=int, default=9)
+        command.add_argument("--output", type=Path)
+    round_parser = commands.choices["round"]
+    round_parser.add_argument("candidate", type=Path)
+    round_parser.add_argument("--history", type=Path, default=BASE / ".local/history")
+    round_parser.add_argument("--pr")
+    args = parser.parse_args()
+    args.source = source_uri(args.source)
+    args.jar = args.jar.resolve()
+    args.work = args.work.resolve()
+    key = hashlib.sha256(args.source.encode()).hexdigest()[:16]
+    args.rollup_file = args.rollup_file.resolve() if args.rollup_file else args.work / key / "daily.parquet"
+    if args.command == "seed":
+        if not 1 <= args.rows <= 50_000_000:
+            parser.error("Provide 1 to 50 million rows.")
+        timeout = yaml.safe_load(args.payment_config.read_text())["gateway_timeout_ms"]
+        if type(timeout) is not int or not 50 <= timeout <= 5000:
+            parser.error("gateway_timeout_ms must be an integer in [50, 5000].")
+        with open_service(args, config(args.config)) as service:
+            seed(args.source, args.rows, service.index(), timeout)
+        result(None, manifest(args.source))
+        return
+    settings = config(args.config)
+    if args.command in ("bench", "round") and args.iterations < 3:
+        parser.error("Provide at least three benchmark iterations.")
+    if args.command == "round":
+        run_round(args)
+    else:
+        with open_service(args, settings) as service:
+            if args.command == "build-index":
+                for mode in ("string", "text") if args.mode == "both" else (args.mode,):
+                    result(None, {"mode": mode, "build": service.index().build(mode)})
+            elif args.command == "rollup":
+                service.index().rollup(args.rollup_file)
+                store = service.summary_store()
+                if settings["structured"] == "snowflake":
+                    local = DuckSummaries(args.rollup_file, settings["duckdb_threads"])
+                    try:
+                        rows = local.summary()
+                    finally:
+                        local.close()
+                    store.publish(rows)
+                else:
+                    rows = store.summary()
+                result(None, {"summary_rows": len(rows), "store": store.mode})
+            elif args.command == "detect":
+                result(args.output, {"source": args.source, "alerts": detect(service.query("summary"))})
+            elif args.command == "search-events":
+                columns = ("event_id ts product service customer_id payment_id status error_code message payload latency_ms").split()
+                rows = service.index().query(settings["index_mode"], args.phrase, settings["prewarm"],
+                                             details=True, day=args.day, product=args.product)
+                result(None, [dict(zip(columns, row)) for row in rows])
+            elif args.command == "bench":
+                result(args.output, benchmark(service, args.iterations))
+            else:
+                service.prepare(settings[args.kind])
+                rows = service.query(args.kind, args.phrase)
+                result(None, [dict(zip(SUMMARY_COLUMNS.split(", "), row)) for row in rows] if args.kind == "summary" else rows)
+
+
+if __name__ == "__main__":
+    main()
