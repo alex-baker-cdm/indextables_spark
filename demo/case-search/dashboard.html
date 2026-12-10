@@ -96,10 +96,9 @@ function charts(rows) {
     chartNode('path', {d:'M 64 16 V 60 H 596', fill:'none', stroke:'currentColor'});
     chartNode('text', {x:58,y:19,'text-anchor':'end'}, ceiling + ' ms');
     chartNode('text', {x:58,y:63,'text-anchor':'end'}, '0 ms');
-    const clock = ts => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
-    chartNode('text', {x:64,y:81}, clock(first));
-    chartNode('text', {x:330,y:81,'text-anchor':'middle'}, 'Time (UTC)');
-    chartNode('text', {x:596,y:81,'text-anchor':'end'}, clock(last));
+    chartNode('text', {x:64,y:81}, pacific.format(first));
+    chartNode('text', {x:330,y:81,'text-anchor':'middle'}, 'Time (PT)');
+    chartNode('text', {x:596,y:81,'text-anchor':'end'}, pacific.format(last));
     const line = document.createElementNS(svg.namespaceURI, 'polyline');
     line.setAttribute('points', values.map((v, i) => [
       64 + 532 * (last > first ? (Date.parse(good[i].ts) - first) / (last - first) : i / (values.length - 1)),
@@ -317,6 +316,7 @@ function render(data) {
   evidence(add(el('parity'), 'p', ''), [
     ['Timestamp fix (PR #3)', pr(3)], ['Fix session', session('2779806fabe04a71aa1c69bab2ae752e')],
     ['Split pruning (PR #6)', pr(6)],
+    ['Pushed COUNT(*) with no matches: NULL → 0 (PR #9, found while profiling the benchmark)', pr(9)],
   ]);
   if (w) {
     add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
@@ -328,13 +328,18 @@ function render(data) {
   renderTimeline(data);
   const candidates = {'optimized.yaml':'Structured full-text comparator', 'scoped-timeout-search.yaml':'Scoped timeout search',
     'parquet-fastfields.yaml':'Parquet fast fields', 'prewarm-index.yaml':'Prewarm IndexTables', 'snowflake-result-cache.yaml':'Snowflake result cache'};
-  const rounds = data.rounds.map(row => [
+  const roundPriority = row => row.kept ? (row.candidate === 'reuse-index-plan.yaml' ? 0 : 1) : 2;
+  const rounds = [...data.rounds].sort((a,b) => roundPriority(a) - roundPriority(b)).map(row => [
     row.candidate === 'reuse-index-plan.yaml' ? [['Plan reuse (PR #5)', pr(5)]] : (candidates[row.candidate] ?? row.candidate),
     row.candidate === 'reuse-index-plan.yaml' ? 'p50: 581 → 115 ms · p95: 797 → 142 ms (30 samples per path)'
       : row.before_p95 == null ? '—' : 'p95: ' + Math.round(row.before_p95) + ' → ' + Math.round(row.after_p95) + ' ms',
     (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason,
   ]);
-  rounds.push([
+  rounds.unshift([
+    [['Transaction-log listing reuse (PR #7)', pr(7)]],
+    'PARQUET_ONLY p50: 664 → 400 ms · p95: 985 → 559 ms (20M rows, 40 runs per config)',
+    'Kept: Reusing unfiltered split metadata cuts transaction-log listings from 4 to 2 per fresh scan.',
+  ], [
     [['Snowflake session reuse (PR #10)', pr(10)]],
     '/api/status p50: 4,262 → 667 ms · p95: 5,341 → 1,154 ms (30 requests per path)',
     'Kept: Reusing the Snowflake session avoids reconnecting and reinitializing state on each dashboard refresh.',
