@@ -14,13 +14,13 @@
   a{color:#1d4ed8} li{margin-bottom:.5rem}
 </style>
 <header><p class="muted">Synthetic payment events · Capital One demo</p>
-<h1>Devin watches the payment platform</h1>
+<h1>C1 demo prep</h1>
 <p id="status" aria-live="polite">Connecting to the watcher…</p></header>
 <main>
 <section><h2>Latest daily payment summary</h2><div id="summary"></div></section>
 <section><h2>Search parity and reconciliation</h2><div id="parity"></div></section>
 <section class="wide"><h2>Probe p95 over time</h2><div id="telemetry"></div></section>
-<section><h2>Watcher events and Devin decisions</h2><ol id="timeline"></ol></section>
+<section><h2>Platform events and Devin decisions</h2><ol id="timeline"></ol></section>
 <section><h2>Measured optimization history</h2><div id="rounds"></div></section>
 </main>
 <script>
@@ -77,8 +77,12 @@ function render(data) {
   const day = payments.at(-1)?.[0];
   table('summary', ['Day', 'Product', 'Payments', 'Failed', 'Rate'], payments.filter(row => row[0] === day)
     .map(row => [row[0], row[1], format.format(row[3]), format.format(row[4]), (100 * row[5]).toFixed(2) + '%']));
+  for (const row of el('summary').querySelectorAll('tbody tr')) {
+    if (w?.planted_release?.day === row.cells[0].textContent && row.cells[1].textContent === 'bank') row.className = 'warning';
+  }
   if (w?.planted_release) add(el('summary'), 'p', 'Planted incident: bank routing release · ' + w.planted_release.day, 'warning');
-  table('parity', ['Index route', 'Index / Parquet', 'Status'], (w?.parity ?? [])
+  if (w?.parity?.length) add(el('parity'), 'p', 'Probe: ' + w.parity[0].query);
+  table('parity', ['Index route', 'Matching event IDs: IndexTables / raw Parquet', 'Status'], (w?.parity ?? [])
     .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
   if (w) {
     add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
@@ -93,7 +97,7 @@ function render(data) {
     const item = add(timeline, 'li', text);
     if (row.kind) {
       const d = JSON.parse(row.detail);
-      if (row.kind === 'search_parity_mismatch') add(item, 'p', d.route + ': ' + d.index_rows + ' index rows vs ' + d.raw_rows + ' Parquet rows', 'warning');
+      if (row.kind === 'search_parity_mismatch') add(item, 'p', d.route + ': ' + d.index_rows + ' vs ' + d.raw_rows + ' matching event IDs (IndexTables vs raw Parquet)', 'warning');
       if (d.planted) add(item, 'p', 'Planted payment incident · ' + d.day + ' · ' + d.product, 'warning');
     }
     if (row.link && /^https?:\/\//.test(row.link)) { const link = add(item, 'a', 'Evidence'); link.href = row.link; }

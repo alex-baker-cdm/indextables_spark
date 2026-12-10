@@ -232,6 +232,8 @@ class SparkEngine:
         self.uri = uri
         self.prewarmed = set()
         self.query_plans = {}
+        self.plan_versions = {}
+        self.plan_client = None
         if master.startswith("local"):
             os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
         session = credentials()
@@ -297,21 +299,44 @@ class SparkEngine:
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
     def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
-              reuse=False, fastfields="hybrid", push_scope=True, source=None):
+              fastfields="hybrid", push_scope=True, source=None, reuse=False):
         target = self.path(mode, fastfields, source)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
             self.prewarmed.add(target)
-        key = (target, phrase, details, day, product, push_scope)
-        frame = self.query_plans.get(key) if reuse else None
-        if frame is None:
+        if reuse:
+            frame = self.reusable_frame(target, phrase, details, day, product, push_scope)
+        else:
             frame = self.search_frame(target, phrase, details, day, product, push_scope)
-            if reuse:
-                self.query_plans[key] = frame
         rows = frame.collect()
         if not push_scope:
             return [(row.event_id,) for row in rows if row.product == product and row.event_day == day]
         return [tuple(row) for row in rows]
+
+    def transaction_version(self, target):
+        if self.plan_client is None:
+            self.plan_client = credentials().client("s3")
+        bucket, path = dataset(target)
+        prefix = f"{path}/_transaction_log/"
+        pages = self.plan_client.get_paginator("list_objects_v2")
+        return max((obj["Key"][len(prefix):] for page in
+                    pages.paginate(Bucket=bucket, Prefix=prefix, Delimiter="/")
+                    for obj in page.get("Contents", [])
+                    if re.fullmatch(r"[0-9]{20}\.json", obj["Key"][len(prefix):])), default=None)
+
+    def reusable_frame(self, target, *query):
+        version = self.transaction_version(target)
+        if target in self.plan_versions and self.plan_versions[target] != version:
+            self.query_plans = {key: frame for key, frame in self.query_plans.items() if key[0] != target}
+            self.spark.sql(f"INVALIDATE INDEXTABLES TRANSACTION LOG CACHE FOR '{target}'").collect()
+            self.plan_versions.pop(target)
+        if version is None:
+            return self.search_frame(target, *query)
+        key = (target, *query)
+        if key not in self.query_plans:
+            self.query_plans[key] = self.search_frame(target, *query)
+            self.plan_versions[target] = version
+        return self.query_plans[key]
 
     def register_index(self, target):
         (self.spark.read.format(PROVIDER).option("spark.indextables.read.mode", "complete")

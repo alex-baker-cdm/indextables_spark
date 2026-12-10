@@ -125,7 +125,7 @@ class Service:
             if self.args.command != "bench":
                 self.check_route()
             return self.index().query(mode or self.settings["index_mode"], phrase, self.settings["prewarm"],
-                                      reuse=self.settings["reuse_index_plan"], fastfields=self.settings["fastfields"])
+                                      fastfields=self.settings["fastfields"], reuse=self.settings["reuse_index_plan"])
         return self.warehouse().query(route, kind, phrase)
 
     def publish_rollup(self, extra_source=None):
@@ -147,20 +147,22 @@ class Service:
         def run():
             self.check_route()
             output = self.index().query(self.settings["index_mode"], phrase, self.settings["prewarm"],
-                                        details=True, day=day, product=product, fastfields=self.settings["fastfields"])
+                                        details=True, day=day, product=product, fastfields=self.settings["fastfields"],
+                                        reuse=self.settings["reuse_index_plan"])
             release = read_release(self)
             if release and (day is None or day == release["day"]):
                 output += self.index().query("text", phrase, details=True, day=day, product=product,
-                                             source=release["source"])
+                                             source=release["source"], reuse=self.settings["reuse_index_plan"])
             return output[:12]
         return self.measure("indextables", "search_events", run)
 
     def scoped(self):
         return self.measure("indextables", "scoped_text", lambda: self.index().query(
                                   self.settings["index_mode"], "processor timeout", self.settings["prewarm"],
-                                  reuse=self.settings["reuse_index_plan"], fastfields=self.settings["fastfields"],
+                                  fastfields=self.settings["fastfields"],
                                   product="card", day="2026-01-14",
-                                  push_scope=self.settings["scope_timeout_search"]))
+                                  push_scope=self.settings["scope_timeout_search"],
+                                  reuse=self.settings["reuse_index_plan"]))
 
     def close(self):
         try:
