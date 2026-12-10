@@ -15,7 +15,12 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
+from agent_state import AgentState
+from dashboard import serve
+from delivery import Delivery
 from engines import DEFAULT_SOURCE, PHRASES, SUMMARY_COLUMNS, DuckEngine, DuckSummaries, SnowEngine, SparkEngine, manifest, seed, source_uri
+from live_release import LIVE_DAY, land, read_release
+from watcher import tick
 
 
 TEXT_ROUTES = ("like", "optimized", "indextables")
@@ -36,7 +41,7 @@ def config(path, candidate=None):
         raise ValueError("Unsupported router settings.")
     if type(settings["duckdb_threads"]) is not int or not 1 <= settings["duckdb_threads"] <= 16:
         raise ValueError("duckdb_threads must be an integer in [1, 16].")
-    for name in ("reuse_index_plan", "scope_timeout_search", "snowflake_result_cache"):
+    for name in ("scope_timeout_search", "snowflake_result_cache"):
         if type(settings[name]) is not bool:
             raise ValueError(f"{name} must be boolean.")
     if settings["fastfields"] not in ("hybrid", "parquet_only"):
@@ -52,6 +57,9 @@ class Service:
         self.args, self.settings = args, settings
         self.structured = self.spark = None
         self.summaries = None
+        self.state = None
+        self.delivery = None
+        self.route_verified = False
         key = hashlib.sha256(args.source.encode()).hexdigest()[:16]
         self.workspace = args.work / key
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -83,30 +91,97 @@ class Service:
         else:
             self.summary_store() if route == "structured" else self.warehouse()
 
-    def query(self, kind, phrase=None, route=None, mode=None):
+    def agent(self):
+        if self.state is None:
+            snow = self.summary_store() if self.settings["structured"] == "snowflake" else None
+            self.state = AgentState(self.workspace, self.args.source, self.settings, snow,
+                                    buffered=self.args.command != "watch")
+        return self.state
+
+    def measure(self, route, query_type, call):
+        return self.agent().measure(route, query_type, call)
+
+    def check_route(self):
+        if self.route_verified or self.settings["fastfields"] != "parquet_only":
+            return
+        actual = self.measure("indextables", "route_validation",
+                              lambda: self.index().indexed_parity(self.settings["index_mode"], "parquet_only"))
+        reference = self.measure("spark_parquet", "route_validation", lambda: self.index().raw_parity())
+        if actual != reference:
+            raise ValueError("IndexTables PARQUET_ONLY is blocked: date-filtered search failed raw Parquet parity.")
+        self.route_verified = True
+
+    def query(self, kind, phrase=None, route=None, mode=None, query_type=None):
         route = route or self.settings[kind]
+        engine = self.settings["structured"] if kind == "summary" else route
+        return self.measure(engine, query_type or kind, lambda: self.execute_query(kind, phrase, route, mode))
+
+    def execute_query(self, kind, phrase, route, mode):
         if kind == "summary":
             return self.summary_store().summary()
         if kind == "text" and phrase not in PHRASES:
             raise ValueError("Choose one of the benchmark fixture phrases.")
         if route == "indextables":
+            if self.args.command != "bench":
+                self.check_route()
             return self.index().query(mode or self.settings["index_mode"], phrase, self.settings["prewarm"],
-                                      reuse=self.settings["reuse_index_plan"], fastfields=self.settings["fastfields"])
+                                      fastfields=self.settings["fastfields"])
         return self.warehouse().query(route, kind, phrase)
 
+    def publish_rollup(self, extra_source=None):
+        if self.summaries and self.settings["structured"] == "duckdb":
+            self.summaries.close()
+            self.summaries = None
+        self.index().rollup(self.args.rollup_file, extra_source)
+        if self.settings["structured"] == "snowflake":
+            local = DuckSummaries(self.args.rollup_file, self.settings["duckdb_threads"])
+            try:
+                rows = local.summary()
+            finally:
+                local.close()
+            self.summary_store().publish(rows)
+            return len(rows)
+        return len(self.query("summary", query_type="rollup_validation"))
+
+    def search_events(self, phrase, day, product):
+        def run():
+            self.check_route()
+            output = self.index().query(self.settings["index_mode"], phrase, self.settings["prewarm"],
+                                        details=True, day=day, product=product, fastfields=self.settings["fastfields"])
+            release = read_release(self)
+            if release and (day is None or day == release["day"]):
+                output += self.index().query("text", phrase, details=True, day=day, product=product,
+                                             source=release["source"])
+            return output[:12]
+        return self.measure("indextables", "search_events", run)
+
+    def count_event_matches(self, phrase, day, product):
+        self.check_route()
+        engine = self.index()
+        release = read_release(self)
+        total = engine.count_matches(self.settings["index_mode"], phrase, day, product, self.settings["fastfields"])
+        if release and (day is None or day == release["day"]):
+            total += engine.count_matches("text", phrase, day, product, source=release["source"])
+        return total
+
     def scoped(self):
-        return self.index().query(self.settings["index_mode"], "processor timeout", self.settings["prewarm"],
-                                  reuse=self.settings["reuse_index_plan"], fastfields=self.settings["fastfields"],
+        return self.measure("indextables", "scoped_text", lambda: self.index().query(
+                                  self.settings["index_mode"], "processor timeout", self.settings["prewarm"],
+                                  fastfields=self.settings["fastfields"],
                                   product="card", day="2026-01-14",
-                                  push_scope=self.settings["scope_timeout_search"])
+                                  push_scope=self.settings["scope_timeout_search"]))
 
     def close(self):
-        if self.structured:
-            self.structured.close()
-        if self.spark:
-            self.spark.close()
-        if self.summaries:
-            self.summaries.close()
+        try:
+            if self.state:
+                self.state.flush()
+        finally:
+            if self.structured:
+                self.structured.close()
+            if self.spark:
+                self.spark.close()
+            if self.summaries:
+                self.summaries.close()
 
 
 @contextmanager
@@ -250,7 +325,8 @@ def run_round(args, base):
         root = Path(temp)
         demo = root / "demo/case-search"
         demo.mkdir(parents=True)
-        for name in ("case_search.py", "engines.py", "router.yaml"):
+        for name in ("case_search.py", "engines.py", "router.yaml", "agent_state.py", "live_release.py",
+                     "watcher.py", "dashboard.py", "delivery.py"):
             shutil.copyfile(BASE / name, demo / name)
         sibling = root / "demo/support-search"
         sibling.mkdir()
@@ -332,6 +408,8 @@ def main():
     parser.add_argument("--source", default=os.getenv("CASE_SEARCH_SOURCE", DEFAULT_SOURCE))
     parser.add_argument("--work", type=Path, default=BASE / ".local")
     parser.add_argument("--jar", type=Path, default=BASE / "indextables.jar")
+    parser.add_argument("--index-build", default=os.getenv("CASE_SEARCH_INDEX_BUILD"),
+                        help="Displayed IndexTables version or commit; defaults to JAR filename.")
     parser.add_argument("--config", type=Path, default=BASE / "router.yaml")
     parser.add_argument("--local", action="store_true", help="Use DuckDB as the Snowflake stand-in for summaries.")
     parser.add_argument("--rollup-file", type=Path)
@@ -343,11 +421,35 @@ def main():
     detector = commands.add_parser("detect")
     detector.add_argument("--output", type=Path, required=True)
     raw = commands.add_parser("search-events")
-    raw.add_argument("phrase", choices=PHRASES)
+    raw.add_argument("phrase", choices=(*PHRASES, "bank route rejected"))
     raw.add_argument("--day")
     raw.add_argument("--product", choices=("card", "bank", "auto"))
     builder = commands.add_parser("build-index")
     builder.add_argument("--mode", choices=("string", "text", "both"), default="both")
+    watcher = commands.add_parser("watch")
+    watcher.add_argument("--interval", type=float, default=30)
+    watcher.add_argument("--once", action="store_true")
+    watcher.add_argument("--dry-run", action="store_true", help="Write webhook payloads to a local outbox instead.")
+    decision = commands.add_parser("decide")
+    decision.add_argument("event")
+    decision.add_argument("--action", required=True)
+    decision.add_argument("--reason", required=True)
+    decision.add_argument("--link", action="append")
+    decision.add_argument("--session", action="append", default=[])
+    finding = commands.add_parser("finding")
+    finding.add_argument("event")
+    finding.add_argument("--lead", type=int, choices=(1, 2, 3), required=True)
+    finding.add_argument("--verdict", choices=("confirmed", "ruled_out"), required=True)
+    finding.add_argument("--summary", required=True)
+    finding.add_argument("--session", required=True)
+    finding.add_argument("--link")
+    finding.add_argument("--matches", type=int)
+    live = commands.add_parser("live")
+    live.add_argument("--day", default=LIVE_DAY)
+    live.add_argument("--reset", action="store_true")
+    live.add_argument("--keep", action="store_true", help="With --reset, keep the incident in the default timeline.")
+    web = commands.add_parser("serve")
+    web.add_argument("--port", type=int, default=8700)
     query = commands.add_parser("query")
     query.add_argument("kind", choices=("text", "summary"))
     query.add_argument("phrase", nargs="?", choices=PHRASES)
@@ -360,8 +462,11 @@ def main():
     round_parser.add_argument("--history", type=Path, default=BASE / ".local/history")
     round_parser.add_argument("--pr")
     args = parser.parse_args()
+    if args.command == "live" and args.keep and not args.reset:
+        live.error("--keep requires --reset")
     args.source = source_uri(args.source)
     args.jar = args.jar.resolve()
+    args.index_build = args.index_build or args.jar.name
     args.work = args.work.resolve()
     key = hashlib.sha256(args.source.encode()).hexdigest()[:16]
     args.rollup_file = args.rollup_file.resolve() if args.rollup_file else args.work / key / "daily.parquet"
@@ -380,7 +485,9 @@ def main():
         return
     if args.command in ("bench", "round") and args.iterations < 3:
         parser.error("Provide at least three benchmark iterations.")
-    if args.command == "round":
+    if args.command == "serve":
+        serve(open_service, args, settings)
+    elif args.command == "round":
         run_round(args, settings)
     else:
         with open_service(args, settings) as service:
@@ -388,28 +495,39 @@ def main():
                 for mode in ("string", "text") if args.mode == "both" else (args.mode,):
                     result(None, {"mode": mode, "build": service.index().build(mode, settings["fastfields"])})
             elif args.command == "rollup":
-                service.index().rollup(args.rollup_file)
-                store = service.summary_store()
-                if settings["structured"] == "snowflake":
-                    local = DuckSummaries(args.rollup_file, settings["duckdb_threads"])
-                    try:
-                        rows = local.summary()
-                    finally:
-                        local.close()
-                    store.publish(rows)
-                else:
-                    rows = store.summary()
-                result(None, {"summary_rows": len(rows), "store": store.mode})
+                release = read_release(service)
+                size = service.publish_rollup(release["source"] if release else None)
+                result(None, {"summary_rows": size, "store": service.summary_store().mode})
             elif args.command == "detect":
                 result(args.output, {"source": args.source, "alerts": detect(service.query("summary"))})
             elif args.command == "search-events":
                 columns = ("event_id ts product service customer_id payment_id status error_code message payload latency_ms").split()
-                rows = service.index().query(settings["index_mode"], args.phrase, settings["prewarm"],
-                                             details=True, day=args.day, product=args.product,
-                                             fastfields=settings["fastfields"])
-                result(None, [dict(zip(columns, row)) for row in rows])
+                total = service.count_event_matches(args.phrase, args.day, args.product)
+                rows = service.search_events(args.phrase, args.day, args.product)
+                result(None, {"summary": f"{total:,} matches (showing {len(rows)})", "total_matches": total,
+                              "rows": [dict(zip(columns, row)) for row in rows]})
             elif args.command == "bench":
                 result(args.output, benchmark(service, args.iterations))
+            elif args.command == "decide":
+                links = args.link[0] if len(args.link or []) == 1 else args.link
+                result(None, service.agent().decide(args.event, args.action, args.reason, links, args.session))
+            elif args.command == "finding":
+                result(None, service.agent().finding(args.event, args.lead, args.verdict, args.summary,
+                                                     args.session, args.link, args.matches))
+            elif args.command == "live":
+                result(None, land(service, args.day, args.reset, keep=args.keep))
+            elif args.command == "watch":
+                if not math.isfinite(args.interval) or args.interval <= 0:
+                    parser.error("--interval must be positive and finite.")
+                service.delivery = Delivery(service, args.dry_run)
+                try:
+                    while True:
+                        print(json.dumps(tick(service, detect, p95, read_release(service))), flush=True)
+                        if args.once:
+                            break
+                        time.sleep(args.interval)
+                except KeyboardInterrupt:
+                    pass
             else:
                 if settings[args.kind] == "optimized":
                     parser.error(COMPARATOR_REASON)

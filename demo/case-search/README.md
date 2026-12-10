@@ -55,7 +55,35 @@ python case_search.py search-events 'gateway upgrade' --day 2026-01-14 --product
 
 Point the long-running Devin at the JSON alert as the event. Fan out three child sessions, one per hypothesis above, and ask each to report supporting **and** disconfirming evidence. Retry-queue and upgrade messages are successful events, not payment causes. The processor timeout samples show the gateway cut off a 350 ms response at 200 ms. A fix raises the demo's `gateway_timeout_ms` above 350 in `payment-service.yaml`; rerun seed/rollup/detect with `--local` under another prefix to show that the spike disappears without changing simulated latency or replacing the live Snowflake summaries. The lead opens the fix PR with before/after evidence. This is a synthetic incident and configuration, not a real processor or payment system.
 
-## Background optimization
+## Live kickoff and decisions
+
+The measurement loop never makes fixes or starts sessions. **C1 demo prep** receives an event, decides what to do, and dispatches investigators or tuning Devins. On the host running the loop, use the same `--work`, dataset and credentials for every command:
+
+```sh
+python case_search.py --jar indextables.jar --index-build 0.5.5 watch --interval 60
+python case_search.py --jar indextables.jar live --day 2026-01-15
+python case_search.py --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank
+python case_search.py decide EVENT_ID --action investigate --reason 'Evidence supporting the decision' --link https://github.com/alex-baker-cdm/indextables_spark/pull/2
+python case_search.py --jar indextables.jar live --reset
+```
+
+Reset clears the live release and hides that incident thread from the default dashboard without deleting its history. Use `live --reset --keep` after a real demo to reset the data while keeping that thread visible. Use **Show rehearsals** to review hidden threads and steps.
+
+The January 15 bank routing incident is **planted**. The live command registers a separate synthetic day and builds its companion with Spark before publishing summaries; reset restores the baseline without deleting S3 data. The January 14 synthetic timeout remains available. Neither is the IndexTables bug: the released 0.5.5 PARQUET_ONLY date filter gives different IDs from raw Parquet, while HYBRID is the control. Compare `watch --once --dry-run` with released and [PR #3](https://github.com/alex-baker-cdm/indextables_spark/pull/3) JARs, passing the commit as `--index-build` for the fixed JAR.
+
+Use `watch --dry-run` for rehearsal without sending webhook traffic. The loop reads the webhook URL and secret from SSM in `us-east-1`, under `/capone-demo/agent-webhook/`; it delivers a finding on first detection, at most once per six hours while active, and once on resolution. The [runbooks](runbooks/) describe what investigators should verify. A decision can also be written with `POST /api/decisions` and JSON `{"event_id":"…","action":"…","reason":"…","link":"https://…"}`, authenticated by the configured bearer token `DEMO_DECISION_TOKEN`.
+
+The private dashboard is served with `python case_search.py serve --port 8700`; in Snowflake mode it reads the shared Snowflake state, so it can run on a different host from the loop. Use the authenticated Devin App link rather than opening public EC2 ingress. On EC2 install the loop unit via `sudo bash deploy/install.sh` from this directory after staging the repo and dependencies at `/opt/capone-demo` and the service environment at `/etc/capone-demo.env`. The profile needs the demo S3 prefixes and SSM read for the webhook parameters. Tag the instance `project=capone-demo` and `shutdown-after=2026-12-11`; **stop it after the meeting**. A Linux on-demand t3.xlarge in us-east-1 at roughly $0.1664/hour is roughly $4/day continuously, plus EBS and service usage.
+
+## Benchmark and rounds
+
+The meeting dashboard runs on EC2 as `capone-demo-dashboard.service`, bound to loopback only. From a laptop with the AWS CLI, the Session Manager plugin, and AWS sign-in authorized for this instance, keep this tunnel open:
+
+```sh
+aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'
+```
+
+Open [http://127.0.0.1:18711](http://127.0.0.1:18711). No Devin session or public inbound port is needed.
 
 ```sh
 python case_search.py bench --iterations 9 --output .local/benchmark.json
@@ -76,7 +104,6 @@ From round 2 onward, FTS remains a measured comparator, even if it is fastest, b
 
 | Candidate | Tests |
 | --- | --- |
-| `reuse-index-plan.yaml` | Reuses the analysed DataFrame in the existing Spark session across identical requests, without caching output rows. Scope plan lifetime to one service instance. |
 | `scoped-timeout-search.yaml` | Pushes date/product filters into the IndexTables SQL for the same scoped workload measured in both variants. Baseline filters the collected rows in Python. |
 | `parquet-fastfields.yaml` | Uses a separately built Parquet-only fast-field companion. An operator runs `build-index --mode text` with a full router config set to `fastfields: parquet_only` before the round; the round never builds an index. |
 | `prewarm-index.yaml` | Prewarms the existing companion; benchmark excludes prewarm time and measures steady-state requests. |

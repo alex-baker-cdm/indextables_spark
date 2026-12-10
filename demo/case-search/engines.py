@@ -2,6 +2,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,11 +13,17 @@ import duckdb
 
 PHRASES = ("processor timeout", "retry queue", "gateway upgrade")
 DEFAULT_SOURCE = "s3://devin-capone-support-search-438468714515/payment-events/v1"
+PARITY_SCOPE = 'phrase "processor timeout", product card, ts in [2026-01-14, 2026-01-15), no LIMIT'
 SUMMARY_COLUMNS = "event_day, product, service, attempted, failed, failure_rate, p95_latency_ms"
 EXTENSION = "io.indextables.extensions.IndexTablesSparkExtensions"
 PROVIDER = "io.indextables.spark.core.IndexTables4SparkTableProvider"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "support-search"))
 from sources import snowflake_connect
+
+
+def parity_scope(source):
+    dataset_label = "2M-row S3 fixture" if source == DEFAULT_SOURCE else source
+    return f"{dataset_label}; {PARITY_SCOPE}"
 
 
 def source_uri(value):
@@ -173,16 +181,39 @@ class DuckSummaries:
 
 class SnowEngine:
     mode = "Snowflake"
+    idle_check_seconds = 300
 
     def __init__(self, result_cache=False):
         self.table = self.table_name("SNOWFLAKE_SUMMARY_TABLE")
+        self.result_cache = result_cache
+        self.lock = threading.RLock()
+        self.connect()
+
+    def connect(self):
         try:
             database, schema, _ = self.table.split(".")
             self.conn = snowflake_connect(database=database, schema=schema,
                                           role=os.getenv("SNOWFLAKE_ROLE", "DEMO_LOADER"))
-            self.execute(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if result_cache else 'FALSE'}")
+            self.run(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if self.result_cache else 'FALSE'}")
         except Exception as exc:
             self.raise_snow(exc)
+
+    def healthy(self):
+        if self.conn.is_closed():
+            return False
+        if time.monotonic() - self.used < self.idle_check_seconds:
+            return True
+        try:
+            self.run("SELECT 1")
+            return True
+        except Exception:
+            return False
+
+    def run(self, sql, params=()):
+        with self.conn.cursor() as cursor:
+            rows = cursor.execute(sql, params).fetchall()
+        self.used = time.monotonic()
+        return rows
 
     @staticmethod
     def raise_snow(exc):
@@ -198,11 +229,32 @@ class SnowEngine:
         return value
 
     def execute(self, sql, params=()):
+        with self.lock:
+            if not self.healthy():
+                self.reconnect()
+            try:
+                return self.run(sql, params)
+            except Exception as exc:
+                self.used = float("-inf")
+                if not sql.lstrip().upper().startswith("SELECT") or self.healthy():
+                    self.raise_snow(exc)
+            self.reconnect()
+            return self.run(sql, params)
+
+    def reconnect(self):
         try:
+            self.conn.close()
+        except Exception:
+            pass
+        self.connect()
+
+    def executemany(self, sql, rows):
+        with self.lock:
+            if not self.healthy():
+                self.reconnect()
             with self.conn.cursor() as cursor:
-                return cursor.execute(sql, params).fetchall()
-        except Exception as exc:
-            self.raise_snow(exc)
+                cursor.executemany(sql, rows)
+            self.used = time.monotonic()
 
     def summary(self):
         return self.execute(f"SELECT {SUMMARY_COLUMNS} FROM {self.table} ORDER BY 1,2,3")
@@ -211,15 +263,16 @@ class SnowEngine:
         self.execute(f"""CREATE TABLE IF NOT EXISTS {self.table} (
             event_day VARCHAR, product VARCHAR, service VARCHAR, attempted INTEGER, failed INTEGER,
             failure_rate DOUBLE, p95_latency_ms DOUBLE)""")
-        try:
-            with self.conn.cursor() as cursor:
-                cursor.execute("BEGIN")
-                cursor.execute(f"DELETE FROM {self.table}")
-                cursor.executemany(f"INSERT INTO {self.table} VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
-                self.conn.commit()
-        except Exception as exc:
-            self.conn.rollback()
-            self.raise_snow(exc)
+        with self.lock:
+            try:
+                with self.conn.cursor() as cursor:
+                    cursor.execute("BEGIN")
+                    cursor.execute(f"DELETE FROM {self.table}")
+                    cursor.executemany(f"INSERT INTO {self.table} VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+                    self.conn.commit()
+            except Exception as exc:
+                self.conn.rollback()
+                self.raise_snow(exc)
 
     def close(self):
         self.conn.close()
@@ -231,7 +284,6 @@ class SparkEngine:
 
         self.uri = uri
         self.prewarmed = set()
-        self.query_plans = {}
         if master.startswith("local"):
             os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
         session = credentials()
@@ -250,36 +302,43 @@ class SparkEngine:
             builder = builder.config("spark.jars", jars)
         if master.startswith("local"):
             builder = builder.config("spark.indextables.cache.disk.path", str(workspace / "spark-cache"))
-        builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
-                   .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
-                   .config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
-                   .config("spark.hadoop.fs.s3a.aws.credentials.provider",
-                           "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
-                           else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
+        builder = builder.config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
+        if session.get_credentials().method == "iam-role":
+            builder = builder.config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                                     "org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider")
+        else:
+            builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
+                       .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
+                       .config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                               "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
+                               else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
+            if creds.token:
+                builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
         if creds.token:
             builder = builder.config("spark.indextables.aws.sessionToken", creds.token)
-            builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 
-    def path(self, mode, fastfields="hybrid"):
+    def path(self, mode, fastfields="hybrid", source=None):
         suffix = "" if fastfields == "hybrid" else "-parquet-only"
-        return f"{self.uri}/companion-{mode}{suffix}"
+        return f"{source or self.uri}/companion-{mode}{suffix}"
 
-    def build(self, mode, fastfields="hybrid", target_input_size="2G"):
+    def build(self, mode, fastfields="hybrid", target_input_size="2G", source=None):
         if mode not in {"string", "text"}:
             raise ValueError("Invalid description indexing mode.")
+        source = source or self.uri
         rows = self.spark.sql(f"""
-            BUILD INDEXTABLES COMPANION FOR PARQUET '{self.uri}/data'
+            BUILD INDEXTABLES COMPANION FOR PARQUET '{source}/data'
             INDEXING MODES ('message':'{mode}')
             FASTFIELDS MODE {fastfields.upper()}
             TARGET INPUT SIZE {target_input_size}
-            AT LOCATION '{self.path(mode, fastfields)}'
+            AT LOCATION '{self.path(mode, fastfields, source)}'
         """).collect()
         return [row.asDict() for row in rows]
 
-    def rollup(self, output):
-        self.spark.read.parquet(f"s3a://{self.uri[5:]}/data").createOrReplaceTempView("events")
+    def rollup(self, output, extra_source=None):
+        sources = [self.uri] + ([extra_source] if extra_source else [])
+        self.spark.read.parquet(*(f"s3a://{uri[5:]}/data" for uri in sources)).createOrReplaceTempView("events")
         rows = self.spark.sql("""
             SELECT CAST(to_date(ts) AS STRING) AS event_day, product, service,
                    count(payment_id) AS attempted,
@@ -295,17 +354,12 @@ class SparkEngine:
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
     def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
-              reuse=False, fastfields="hybrid", push_scope=True):
-        target = self.path(mode, fastfields)
+              fastfields="hybrid", push_scope=True, source=None):
+        target = self.path(mode, fastfields, source)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
             self.prewarmed.add(target)
-        key = (target, phrase, details, day, product, push_scope)
-        frame = self.query_plans.get(key) if reuse else None
-        if frame is None:
-            frame = self.search_frame(target, phrase, details, day, product, push_scope)
-            if reuse:
-                self.query_plans[key] = frame
+        frame = self.search_frame(target, phrase, details, day, product, push_scope)
         rows = frame.collect()
         if not push_scope:
             return [(row.event_id,) for row in rows if row.product == product and row.event_day == day]
@@ -314,6 +368,34 @@ class SparkEngine:
     def register_index(self, target):
         (self.spark.read.format(PROVIDER).option("spark.indextables.read.mode", "complete")
          .load(target).createOrReplaceTempView("events_index"))
+
+    def raw_parity(self):
+        self.spark.read.parquet(f"s3a://{self.uri[5:]}/data").createOrReplaceTempView("raw_events")
+        return [(row.event_id,) for row in self.spark.sql("""
+            SELECT event_id FROM raw_events WHERE message LIKE '%processor timeout%'
+            AND product = 'card' AND ts >= TIMESTAMP '2026-01-14' AND ts < TIMESTAMP '2026-01-15'
+            ORDER BY event_id
+        """).collect()]
+
+    def indexed_parity(self, mode, fastfields):
+        return self.query(mode, "processor timeout", day="2026-01-14", product="card", fastfields=fastfields)
+
+    def payment_counts(self, mode, fastfields, release):
+        sources = [self.path(mode, fastfields)]
+        if release:
+            sources.append(self.path("text", "hybrid", release["source"]))
+        output = {}
+        for source in sources:
+            self.register_index(source)
+            for day, product, attempted, failed in self.spark.sql("""
+                SELECT CAST(to_date(ts) AS STRING), product, count(payment_id),
+                       count_if(payment_id IS NOT NULL AND status = 'failed')
+                FROM events_index GROUP BY 1,2
+            """).collect():
+                counts = output.setdefault((day, product), [0, 0])
+                counts[0] += attempted
+                counts[1] += failed
+        return [(day, product, *counts) for (day, product), counts in sorted(output.items())]
 
     def search_frame(self, target, phrase, details=False, day=None, product=None, push_scope=True):
         self.register_index(target)
@@ -334,6 +416,9 @@ class SparkEngine:
         return self.spark.sql(
             f"""SELECT {columns} FROM events_index WHERE message indexquery '"{phrase}"'{filters} ORDER BY event_id{suffix}"""
         )
+
+    def count_matches(self, mode, phrase, day=None, product=None, fastfields="hybrid", source=None):
+        return self.search_frame(self.path(mode, fastfields, source), phrase, day=day, product=product).count()
 
     def close(self):
         self.spark.stop()
