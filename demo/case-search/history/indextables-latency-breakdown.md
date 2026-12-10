@@ -1,4 +1,28 @@
-# IndexTables latency breakdown before round 2
+# IndexTables latency breakdown
+
+## Plan reuse with transaction-version checking (PR #5)
+
+On the same 2M fixture, Spark 3.5.3 and released IndexTables 0.5.5, 30 interleaved samples per route across three phrases measured **581.180 → 115.038 ms p50** and **796.612 → 141.504 ms p95**. All timed results matched the exact sorted ID lists of the uncached route (480, 101 and 100 IDs). The before route uses the original load/view/SQL/collect path. The after route reuses the DataFrame plan, not its results, and includes an S3 check for new transaction-log versions on every call. These numbers supersede the nine-sample optimization comparison as the headline for PR #5; the historical round remains as recorded.
+
+| Measurement | p50 (ms) | p95 (ms) |
+| --- | ---: | ---: |
+| S3 transaction-version listing (separate probe of the after-path check) | 81.394 | 89.341 |
+| Transaction-log factory and metadata lookup (separate warm probe) | 36.839 | 47.908 |
+| Parse schema from metadata JSON (separate probe) | 2.016 | 5.010 |
+| Provider load and register view (includes metadata/schema resolution) | 79.245 | 144.970 |
+| SQL construction and Catalyst analysis | 5.384 | 7.775 |
+| Catalyst optimization call | 238.744 | 351.559 |
+| Physical planning call | 103.111 | 149.150 |
+| IndexTables split planning (nested; includes metadata filtering and locality) | 101.450 | 147.300 |
+| IndexTables native split filtering (nested inside split planning) | 99.900 | 144.800 |
+| Spark stage submission to first task launch (sum across stages) | 8.500 | 24.000 |
+| Reader pipeline (sum across scans, includes Arrow assembly) | 40.200 | 70.100 |
+| Collect to Python (includes remaining scheduling, scan, serialization and transfer) | 113.346 | 157.901 |
+| One-row Spark query floor | 27.512 | 49.337 |
+
+[Raw samples](indextables-plan-reuse.json) include 30 separate phase profiles and Spark event-log scheduling measurements. The sorted query can trigger work during planning; these are timed API calls, not isolated Catalyst CPU times. Nested measurements and separate probes cannot be added to the outer timings. The metrics do not independently isolate S3 transaction I/O from warm snapshot lookup, split listing from other metadata work, or Python serialization from collect. The measured win is an application plan-reuse optimization; the split planning measurements also point to a candidate for profiling inside IndexTables, not an upstream fix measured here.
+
+## Historical nine-sample profile before round 2
 
 2,000,000 raw events in S3, one companion split, IndexTables 0.5.5 and local Spark 3.5.3. One session, three untimed warm-ups, then nine timed searches interleaved with `SELECT id FROM range(1)`. Session startup was **3,771.620 ms**, not included in per-query measurements. All times below are ms.
 
@@ -18,4 +42,4 @@ At the observed p95 sample (#4), **453.628 ms** was spent before collection and 
 
 One representative warm scan took **15.3 ms**: engine creation **0.5 ms**, query build **0.2 ms**, streaming start **1.1 ms**, next batch **13.3 ms** across two batches, and assembly **0.1 ms**. The first cold scan took **2,445.5 ms**, including **808.9 ms** for streaming start and **1,585.2 ms** for next batch. It is excluded from the warm table.
 
-The measured 573.760 ms p95 is primarily outside the reader pipeline, consistent with the earlier roughly 600 ms end-to-end result; it does not establish a pure Tantivy latency or production crossover. Reproduce with `python profile_index.py --jar indextables.jar --work .local/profile-index` and inspect the INFO `ReadPipelineMetrics` alongside the JSON samples.
+The roughly 512 ms figure was a single warm end-to-end processor-timeout sample (sample 3: **511.498 ms**), not plan rebuild time. That sample spent 80.280 ms on view/DataFrame creation, 291.387 ms in the explicit planning call and 139.818 ms collecting to Python, with two nested reader pipeline measurements of 30.5 and 30.2 ms. The nine-sample p95 of 573.760 ms was primarily outside the reader pipeline; neither result establishes pure Tantivy latency or a production crossover. Reproduce with `python profile_index.py --jar indextables.jar --work .local/profile-index` and inspect the INFO `ReadPipelineMetrics` alongside the JSON samples.
