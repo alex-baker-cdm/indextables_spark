@@ -434,6 +434,16 @@ class LocalParquetSyncIntegrationTest
         .toSet
       actual.size shouldBe expected.size
       actual shouldBe expected
+      val limited = spark
+        .sql(
+          """SELECT id FROM indexed_timestamp_candidates
+            |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'
+            |LIMIT 251""".stripMargin
+        )
+        .collect()
+        .map(_.getLong(0))
+        .toSet
+      limited shouldBe expected
     }
   }
 
@@ -456,6 +466,11 @@ class LocalParquetSyncIntegrationTest
         .toSeq
       actual.size shouldBe expected.size
       actual shouldBe expected
+      spark
+        .sql("SELECT id FROM indexed_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'")
+        .collect()
+        .map(_.getLong(0))
+        .toSet shouldBe (1L to 251L).toSet
     }
   }
 

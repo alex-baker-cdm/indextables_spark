@@ -28,11 +28,13 @@ import org.apache.spark.sql.connector.read.{
   SupportsPushDownRequiredColumns,
   SupportsPushDownV2Filters
 }
+import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
 import org.apache.spark.sql.sources.{Filter, IsNotNull, IsNull, StringContains, StringEndsWith, StringStartsWith}
 import org.apache.spark.sql.types.{StructType, TimestampType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.SparkSession
 
+import io.indextables.spark.catalyst.V2BucketExpressionRule
 import io.indextables.spark.exceptions.IndexQueryParseException
 import io.indextables.spark.expressions.{
   BucketAggregationConfig,
@@ -92,6 +94,9 @@ class IndexTables4SparkScanBuilder(
 
   // Bucket aggregation state (DateHistogram, Histogram, Range)
   private var _bucketConfig: Option[BucketAggregationConfig] = None
+  private lazy val bucketRelation =
+    IndexTables4SparkScanBuilder.getCurrentRelation().collect { case relation: DataSourceV2Relation => relation }
+  private lazy val plannedBucketConfig = bucketRelation.flatMap(V2BucketExpressionRule.getBucketConfig)
 
   // Inject companion mode config from transaction log metadata (lazy, computed once).
   // Resolves credentials for parquet file access on the driver so executors can use them.
@@ -684,14 +689,16 @@ class IndexTables4SparkScanBuilder(
 
         logger.debug(s"BUILD: Creating IndexTables4SparkScan on instance ${System.identityHashCode(this)} with ${effectiveFilters.length} pushed filters")
         effectiveFilters.foreach(filter => logger.debug(s"BUILD:   - Creating scan with filter: $filter"))
+        val hasTimestampResidual = effectiveUnsupportedFilters.exists(hasDeferredTimestampRange)
         new IndexTables4SparkScan(
           sparkSession,
           transactionLog,
           requiredSchema,
           effectiveFilters,
           options,
-          _limit,
-          effectiveConfig,
+          if (hasTimestampResidual) None else _limit,
+          if (hasTimestampResidual) effectiveConfig + (IndexTables4SparkOptions.READ_MODE -> "complete")
+          else effectiveConfig,
           indexQueryFilters
         )
     }
@@ -705,23 +712,16 @@ class IndexTables4SparkScanBuilder(
       logger.debug(s"BUILD: Cleared stored filters and IndexQueries for relation: ${System.identityHashCode(relation)}")
     }
 
+    bucketRelation.foreach(V2BucketExpressionRule.clearBucketConfig)
     scan
   }
 
   /** Create an aggregate scan for pushed aggregations. */
   private def createAggregateScan(aggregation: Aggregation, effectiveFilters: Array[Filter]): Scan = {
-    import io.indextables.spark.catalyst.V2BucketExpressionRule
-
     // Check for bucket aggregation first (DateHistogram, Histogram, Range)
     // Try instance variable first, then check V2BucketExpressionRule storage
     val effectiveBucketConfig: Option[BucketAggregationConfig] = _bucketConfig
-      .orElse {
-        import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
-        val relationForBucket = IndexTables4SparkScanBuilder.getCurrentRelation()
-        relationForBucket
-          .collect { case rel: DataSourceV2Relation => rel }
-          .flatMap(rel => V2BucketExpressionRule.getBucketConfig(rel))
-      }
+      .orElse(plannedBucketConfig)
       .filter { bucketCfg =>
         // CRITICAL: Only use the bucket config if the bucket field is in the current query's GROUP BY
         // This prevents stale bucket configs from previous queries (stored in WeakHashMap) from
@@ -1088,9 +1088,11 @@ class IndexTables4SparkScanBuilder(
   }
 
   override def pushLimit(limit: Int): Boolean =
-    // Databricks notebooks add LIMIT 10001 by default for display purposes.
-    // Ignore this artificial limit to avoid affecting query performance.
-    if (limit == 10001) {
+    if (_unsupportedFilters.exists(hasDeferredTimestampRange)) {
+      false
+    } else if (limit == 10001) {
+      // Databricks notebooks add LIMIT 10001 by default for display purposes.
+      // Ignore this artificial limit to avoid affecting query performance.
       logger.info(s"Ignoring Databricks default display limit: $limit")
       false // Tell Spark we didn't accept this limit
     } else {
@@ -1284,7 +1286,9 @@ class IndexTables4SparkScanBuilder(
 
   private lazy val hasParquetOnlyCompanionSplits: Boolean =
     isCompanionMode &&
-      transactionLog.listFilesWithAllFilters(Seq.empty, Seq.empty).exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
+      transactionLog
+        .listFilesWithAllFilters(Seq.empty, Seq.empty)
+        .exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
 
   // Configuration helpers for string pattern filter pushdown
   // Helper to get config value from both options (reader options) and config (session config)
@@ -1391,7 +1395,9 @@ class IndexTables4SparkScanBuilder(
     }
 
     if (requiresSparkTimestampRange(attribute)) {
-      logger.debug(s"Timestamp range on '$attribute' requires native fast fields in companion splits — deferring to Spark")
+      logger.debug(
+        s"Timestamp range on '$attribute' requires native fast fields in companion splits — deferring to Spark"
+      )
       return false
     }
 
@@ -1410,8 +1416,9 @@ class IndexTables4SparkScanBuilder(
   }
 
   private def requiresSparkTimestampRange(attribute: String): Boolean =
+    // Native bucket search transcodes the fast fields needed by both the query and aggregation.
     schema.fields.exists(field => field.name.equalsIgnoreCase(attribute) && field.dataType == TimestampType) &&
-      hasParquetOnlyCompanionSplits && !getPartitionColumns().contains(attribute)
+      plannedBucketConfig.isEmpty && !getPartitionColumns().contains(attribute) && hasParquetOnlyCompanionSplits
 
   private def isDeferredTimestampRange(filter: Filter): Boolean = {
     import org.apache.spark.sql.sources._
@@ -1421,6 +1428,14 @@ class IndexTables4SparkScanBuilder(
       case LessThan(attribute, _)           => requiresSparkTimestampRange(attribute)
       case LessThanOrEqual(attribute, _)    => requiresSparkTimestampRange(attribute)
       case _                                => false
+    }
+  }
+
+  private def hasDeferredTimestampRange(filter: Filter): Boolean = {
+    import org.apache.spark.sql.sources._
+    filter match {
+      case And(left, right) => hasDeferredTimestampRange(left) || hasDeferredTimestampRange(right)
+      case other            => isDeferredTimestampRange(other)
     }
   }
 
@@ -1434,7 +1449,7 @@ class IndexTables4SparkScanBuilder(
           case (l, r)             => l.orElse(r)
         }
       case MixedSparkFilter(filter) if isDeferredTimestampRange(filter) => None
-      case other                                                       => Some(other)
+      case other                                                        => Some(other)
     }
 
     queries.flatMap {
