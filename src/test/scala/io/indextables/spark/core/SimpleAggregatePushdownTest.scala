@@ -169,6 +169,51 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
       }
     }
 
+  for (arrow <- Seq(true, false))
+    test(s"filtered COUNT(*) should match Parquet with only nullable fast fields (Arrow=$arrow)") {
+      assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
+
+      withTempPath { source =>
+        withTempPath { index =>
+          val data = createTestData()
+            .select(
+              when(col("score") <= 20, col("score")).as("payment_id"),
+              when(col("score") === 10, col("score")).as("nullable_score"),
+              when(col("score") === 20, col("rating")).as("nullable_rating")
+            )
+            .coalesce(1)
+          data.write.mode(SaveMode.Overwrite).parquet(source)
+          data.write
+            .format(INDEXTABLES_FORMAT)
+            .option("spark.indextables.indexing.fastfields", "payment_id,nullable_score,nullable_rating")
+            .mode(SaveMode.Overwrite)
+            .save(index)
+
+          val raw = spark.read.parquet(source)
+          val indexed = spark.read
+            .format(INDEXTABLES_FORMAT)
+            .option("spark.indextables.read.mode", "complete")
+            .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
+            .load(index)
+          indexed.schema.fields.forall(_.nullable) shouldBe true
+
+          val queries = Seq(
+            Seq("COUNT(nullable_score)", "COUNT(*)", "SUM(nullable_rating)") -> Row(1L, 2L, 2.5),
+            Seq("COUNT(*)", "COUNT(nullable_score)", "SUM(nullable_rating)") -> Row(2L, 1L, 2.5)
+          )
+          val mismatches = queries.flatMap {
+            case (expressions, expectedRow) =>
+              def query(df: DataFrame): DataFrame = df.where("payment_id <= 20").selectExpr(expressions: _*)
+              val expected                        = query(raw).collect().toSeq
+              expected shouldBe Seq(expectedRow)
+              val actual = query(indexed).collect().toSeq
+              if (actual == expected) None else Some((expressions.mkString(", "), actual, expected))
+          }
+          mismatches shouldBe empty
+        }
+      }
+    }
+
   private def createTestData(): DataFrame = {
     import org.apache.spark.sql.types._
     import org.apache.spark.sql.Row
