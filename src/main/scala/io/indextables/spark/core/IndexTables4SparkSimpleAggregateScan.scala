@@ -224,7 +224,7 @@ class IndexTables4SparkSimpleAggregateBatch(
       .splitFilters(pushedFilters, transactionLog.getPartitionColumns())
     val filteredSplits = transactionLog.listFilesWithAllFilters(partFilters, dataFilters)
     logger.debug(s"SIMPLE AGGREGATE BATCH: ${filteredSplits.length} splits after native filtering")
-    if (filteredSplits.isEmpty && SimpleAggregateEmptyResult.countStarIndex(aggregation) >= 0)
+    if (filteredSplits.isEmpty && SimpleAggregateEmptyResult.needsPartial(aggregation))
       return Array(EmptySimpleAggregatePartition)
 
     // Calculate optimal splitsPerTask now that we know the split count
@@ -312,8 +312,13 @@ class IndexTables4SparkSimpleAggregateBatch(
 private case object EmptySimpleAggregatePartition extends InputPartition
 
 private[core] object SimpleAggregateEmptyResult {
-  def countStarIndex(aggregation: Aggregation): Int =
+  private def countStarIndex(aggregation: Aggregation): Int =
     aggregation.aggregateExpressions.indexWhere(_.isInstanceOf[CountStar])
+
+  def needsPartial(aggregation: Aggregation): Boolean = {
+    val expressions = aggregation.aggregateExpressions
+    countStarIndex(aggregation) >= 0 || (expressions.length == 1 && expressions(0).isInstanceOf[Count])
+  }
 
   def countIndex(aggregation: Aggregation): Int = {
     val star = countStarIndex(aggregation)
@@ -1026,7 +1031,7 @@ class IndexTables4SparkSimpleAggregateReader(
       }
 
       if (!hasMatchingDocs) {
-        if (SimpleAggregateEmptyResult.countStarIndex(partition.aggregation) >= 0)
+        if (SimpleAggregateEmptyResult.needsPartial(partition.aggregation))
           Array(SimpleAggregateEmptyResult.row(partition.aggregation))
         else
           Array.empty[InternalRow]

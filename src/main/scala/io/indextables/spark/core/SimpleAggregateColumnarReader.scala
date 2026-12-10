@@ -132,7 +132,7 @@ class SimpleAggregateColumnarReader(
         // Check for zero-count (empty split)
         if (hasZeroCount(ffiBatches)) {
           logger.debug(s"SimpleAggregateColumnarReader: no matching docs in split ${partition.split.path}")
-          if (SimpleAggregateEmptyResult.countStarIndex(partition.aggregation) >= 0)
+          if (SimpleAggregateEmptyResult.needsPartial(partition.aggregation))
             batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
           return
         }
@@ -425,7 +425,7 @@ class MultiSplitSimpleAggregateColumnarReader(
           logger.debug(
             s"MultiSplitSimpleAggregateColumnarReader: no matching docs across ${partition.splits.length} splits"
           )
-          if (SimpleAggregateEmptyResult.countStarIndex(partition.aggregation) >= 0)
+          if (SimpleAggregateEmptyResult.needsPartial(partition.aggregation))
             batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
           return
         }
