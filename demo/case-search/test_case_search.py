@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 
 from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, p95
 from dashboard import status_server
-from engines import SnowEngine, SparkEngine
+from engines import PHRASES, SnowEngine, SparkEngine
+from profile_index import main as profile_index
 from sources import snowflake_connect
 
 
@@ -77,6 +78,19 @@ class CaseSearchTest(unittest.TestCase):
 
     def test_p95_is_nearest_rank(self):
         self.assertEqual(p95(list(range(1, 101))), 95)
+
+    def test_latency_profile_uses_hybrid_for_warmup_and_samples(self):
+        with tempfile.TemporaryDirectory() as work, patch("profile_index.SparkEngine") as factory, \
+                patch("sys.argv", ["profile_index.py", "--jar", "indextables.jar", "--work", work]), \
+                patch("builtins.print"):
+            engine = factory.return_value
+            target = "s3://example/staging/companion-text"
+            engine.path.return_value = target
+            engine.search_frame.return_value.collect.return_value = []
+            profile_index()
+        engine.path.assert_called_once_with("text", fastfields="hybrid")
+        self.assertEqual(engine.query.call_args_list, [call("text", phrase, fastfields="hybrid") for phrase in PHRASES])
+        self.assertEqual(engine.search_frame.call_args_list, [call(target, phrase) for phrase in PHRASES * 3])
 
     def test_active_release_uses_its_companion_for_counts_and_search(self):
         source = "s3://example/staging/release"
