@@ -17,28 +17,21 @@
 
 package io.indextables.spark.core
 
-import org.apache.spark.sql.connector.expressions.aggregate.Aggregation
-import org.apache.spark.sql.connector.read.{Batch, InputPartition, Scan}
+import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.connector.expressions.aggregate.{Aggregation, Count, CountStar}
+import org.apache.spark.sql.connector.read.{Batch, InputPartition, PartitionReader, Scan}
+import org.apache.spark.sql.execution.vectorized.OnHeapColumnVector
 import org.apache.spark.sql.sources.Filter
-import org.apache.spark.sql.types.{
-  BooleanType,
-  DataType,
-  DateType,
-  DoubleType,
-  FloatType,
-  IntegerType,
-  LongType,
-  StringType,
-  StructField,
-  StructType,
-  TimestampType
-}
+import org.apache.spark.sql.types.{DataType, DoubleType, FloatType, IntegerType, LongType, StructField, StructType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
+import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarBatch}
 import org.apache.spark.sql.SparkSession
 
 import io.indextables.spark.filters.MixedBooleanFilter
-import io.indextables.spark.transaction.{EnhancedTransactionLogCache, TransactionLogInterface}
-import io.indextables.spark.util.{PartitionUtils, SplitsPerTaskCalculator}
+import io.indextables.spark.transaction.{AddAction, EnhancedTransactionLogCache, TransactionLogInterface}
+import io.indextables.spark.util.{JsonUtil, PartitionUtils, SplitsPerTaskCalculator}
+import io.indextables.tantivy4java.aggregation.CountAggregation
+import io.indextables.tantivy4java.split.{SplitQuery, SplitSearcher}
 import io.indextables.tantivy4java.split.merge.QuickwitSplit
 import org.slf4j.LoggerFactory
 
@@ -221,6 +214,8 @@ class IndexTables4SparkSimpleAggregateBatch(
       .splitFilters(pushedFilters, transactionLog.getPartitionColumns())
     val filteredSplits = transactionLog.listFilesWithAllFilters(partFilters, dataFilters)
     logger.debug(s"SIMPLE AGGREGATE BATCH: ${filteredSplits.length} splits after native filtering")
+    if (filteredSplits.isEmpty && SimpleAggregateEmptyResult.needsPartial(aggregation))
+      return Array(EmptySimpleAggregatePartition)
 
     // Calculate optimal splitsPerTask now that we know the split count
     val splitsPerTask = SplitsPerTaskCalculator.calculate(
@@ -304,6 +299,67 @@ class IndexTables4SparkSimpleAggregateBatch(
 
 }
 
+private case object EmptySimpleAggregatePartition extends InputPartition
+
+private[core] object SimpleAggregateEmptyResult {
+  private def isCount(expression: org.apache.spark.sql.connector.expressions.aggregate.AggregateFunc): Boolean =
+    expression.isInstanceOf[CountStar] || expression.isInstanceOf[Count]
+
+  def needsPartial(aggregation: Aggregation): Boolean =
+    aggregation.aggregateExpressions.exists(isCount)
+
+  def hasNoMatches(aggregation: Aggregation, isPositiveCount: Int => Boolean)(hasMatches: => Boolean): Boolean = {
+    val expressions = aggregation.aggregateExpressions
+    expressions.exists(isCount) &&
+    !expressions.indices.exists(i => isCount(expressions(i)) && isPositiveCount(i)) &&
+    !hasMatches
+  }
+
+  def hasMatches(searcher: SplitSearcher, query: SplitQuery): Boolean = {
+    val result = searcher.search(query, 1)
+    try !result.getHits.isEmpty
+    finally result.close()
+  }
+
+  // Spark merges a pushed COUNT using SUM, which needs a zero partial rather than no input.
+  private def values(aggregation: Aggregation): Array[Any] =
+    aggregation.aggregateExpressions.map {
+      case _: Count | _: CountStar => 0L
+      case _                       => null
+    }
+
+  def row(aggregation: Aggregation): InternalRow =
+    InternalRow.fromSeq(values(aggregation).toSeq)
+
+  def batch(aggregation: Aggregation, schema: StructType): ColumnarBatch = {
+    val columns: Array[ColumnVector] = schema.fields.zip(values(aggregation)).map {
+      case (field, value) =>
+        val column = new OnHeapColumnVector(1, field.dataType)
+        if (value == null) column.putNull(0) else column.putLong(0, 0L)
+        column
+    }
+    new ColumnarBatch(columns, 1)
+  }
+}
+
+private[core] object SimpleAggregateCountStar {
+  def nativeAggregation(
+    name: String,
+    schema: StructType,
+    splits: Seq[AddAction]
+  ): CountAggregation = {
+    val fields =
+      splits.iterator.flatMap(split => EnhancedTransactionLogCache.getDocMappingMetadata(split).fieldNames).toSet ++
+        schema.fieldNames
+    val field = Iterator.from(0).map(i => s"__indextables_count_star_$i").find(f => !fields.contains(f)).get
+    new CountAggregation(name, field) {
+      // Tantivy uses an empty column for an unmapped field; missing supplies one value per matched document.
+      override def toAggregationJson(): String =
+        JsonUtil.toJson(Map("value_count" -> Map("field" -> field, "missing" -> 0)))
+    }
+  }
+}
+
 /** Input partition for simple aggregation processing. */
 class IndexTables4SparkSimpleAggregatePartition(
   val split: io.indextables.spark.transaction.AddAction,
@@ -379,6 +435,20 @@ class IndexTables4SparkSimpleAggregateReaderFactory(
   override def createReader(partition: org.apache.spark.sql.connector.read.InputPartition)
     : org.apache.spark.sql.connector.read.PartitionReader[org.apache.spark.sql.catalyst.InternalRow] =
     partition match {
+      case EmptySimpleAggregatePartition =>
+        new PartitionReader[InternalRow] {
+          private val result   = SimpleAggregateEmptyResult.row(aggregation)
+          private var consumed = false
+
+          override def next(): Boolean = {
+            val available = !consumed
+            consumed = true
+            available
+          }
+          override def get(): InternalRow = result
+          override def close(): Unit      = ()
+        }
+
       case multiSplitPartition: IndexTables4SparkMultiSplitSimpleAggregatePartition =>
         logger.debug(s"SIMPLE AGGREGATE READER FACTORY: Creating multi-split reader with ${multiSplitPartition.splits.length} splits")
         logger.debug(s"SIMPLE AGGREGATE READER FACTORY: Aggregations: ${multiSplitPartition.aggregation.aggregateExpressions.map(_.toString).mkString(", ")}")
@@ -402,9 +472,10 @@ class IndexTables4SparkSimpleAggregateReaderFactory(
     }
 
   override def supportColumnarReads(partition: org.apache.spark.sql.connector.read.InputPartition): Boolean = {
-    if (arrowFfiEnabled)
+    val columnar = arrowFfiEnabled && partition != EmptySimpleAggregatePartition
+    if (columnar)
       logger.debug("SIMPLE AGGREGATE READER FACTORY: Columnar reads enabled via Arrow FFI aggregation")
-    arrowFfiEnabled
+    columnar
   }
 
   override def createColumnarReader(
@@ -655,76 +726,10 @@ class IndexTables4SparkSimpleAggregateReader(
               aggNames += aggName
 
             case _: CountStar =>
-              // For COUNT(*), we need a fast field since CountAggregation requires fast fields.
-              // Prefer numeric fast fields (compact, fast) over string fast fields (heavy).
-              // Strategy: 1) numeric field from other aggregations, 2) numeric fast field from
-              //           docMapping, 3) string fast field, 4) auto-fast-field from schema
-              logger.debug(s"COUNT(*) FIELD SELECTION: Looking for fast field for COUNT(*) aggregation")
-
-              // Prefer numeric fast fields over string fast fields for counting performance
-              val numericTypes: Set[DataType] =
-                Set(IntegerType, LongType, FloatType, DoubleType, DateType, TimestampType, BooleanType)
-
-              val fastFieldsFromDocMapping = getFastFieldsFromDocMapping()
-
-              // Companion splits carry __pq_file_hash and __pq_row_in_file as non-null u64 fast
-              // fields on every indexed document. Using a user field for COUNT(*) is incorrect when
-              // that field has nulls — value_count skips null entries, undercounting the split.
-              // The companion tracking fields never have nulls, so always prefer them.
-              val companionTrackingField =
-                if (fastFieldsFromDocMapping.contains("__pq_file_hash")) Some("__pq_file_hash")
-                else if (fastFieldsFromDocMapping.contains("__pq_row_in_file")) Some("__pq_row_in_file")
-                else None
-
-              companionTrackingField.foreach(f =>
-                logger.debug(
-                  s"COUNT(*) FIELD SELECTION: Companion split — using tracking field '$f' (guaranteed non-null)"
-                )
-              )
-
-              // Try to find a numeric field from other aggregations first (guaranteed to be fast)
-              val fieldFromAgg = partition.aggregation.aggregateExpressions.collectFirst {
-                case sum: Sum     => Some(getFieldName(sum.column))
-                case min: Min     => Some(getFieldName(min.column))
-                case max: Max     => Some(getFieldName(max.column))
-                case count: Count => Some(getFieldName(count.column))
-              }.flatten
-
-              val selectedField = companionTrackingField.getOrElse {
-                fieldFromAgg.getOrElse {
-                  if (fastFieldsFromDocMapping.nonEmpty) {
-                    val numericFastField = fastFieldsFromDocMapping.find { fieldName =>
-                      partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
-                    }
-                    val field = numericFastField.getOrElse(fastFieldsFromDocMapping.head)
-                    logger.debug(s"COUNT(*) FIELD SELECTION: Using fast field from docMapping: '$field' (numeric preferred: ${numericFastField.isDefined})")
-                    field
-                  } else {
-                    // No docMapping fast fields - fall back to auto-fast-field, numeric first
-                    val numericField = partition.schema.fields
-                      .find(f => numericTypes.contains(f.dataType))
-                      .map(_.name)
-
-                    val autoFastField = numericField.orElse {
-                      partition.schema.fields.find(_.dataType == StringType).map(_.name)
-                    }
-
-                    autoFastField.getOrElse {
-                      throw new IllegalArgumentException(
-                        s"COUNT(*) aggregation requires at least one fast field. " +
-                          s"Please configure a fast field using spark.indextables.indexing.fastfields."
-                      )
-                    }
-                  }
-                }
-              }
-
-              logger.debug(s"COUNT(*) FIELD SELECTION: Selected field '$selectedField' for COUNT(*)")
-
               val aggName = s"count_star_agg_$index"
               aggregations.put(
                 aggName,
-                new io.indextables.tantivy4java.aggregation.CountAggregation(aggName, selectedField)
+                SimpleAggregateCountStar.nativeAggregation(aggName, partition.schema, Seq(partition.split))
               )
               aggNames += aggName
 
@@ -732,7 +737,7 @@ class IndexTables4SparkSimpleAggregateReader(
               val fieldName = getFieldName(sum.column)
               val aggName   = s"sum_agg_$index"
               logger.info(s"SIMPLE AGGREGATE EXECUTION: Adding SUM aggregation for field '$fieldName' as '$aggName'")
-              aggregations.put(aggName, new io.indextables.tantivy4java.aggregation.SumAggregation(fieldName))
+              aggregations.put(aggName, new io.indextables.tantivy4java.aggregation.StatsAggregation(aggName, fieldName))
               aggNames += aggName
 
             case avg: Avg =>
@@ -815,39 +820,19 @@ class IndexTables4SparkSimpleAggregateReader(
             case sum: Sum =>
               val fieldName = getFieldName(sum.column)
               val fieldType = getFieldType(fieldName)
-              if (result.hasAggregations()) {
-                val sumResult =
-                  result.getAggregation(aggName).asInstanceOf[io.indextables.tantivy4java.aggregation.SumResult]
-                val sumValue: Any = if (sumResult != null) {
-                  // tantivy4java returns double - convert based on OUTPUT type (which widens integers to Long)
+              val stats =
+                if (result.hasAggregations())
+                  result.getAggregation(aggName).asInstanceOf[io.indextables.tantivy4java.aggregation.StatsResult]
+                else null
+              val sumValue: Any =
+                if (stats == null || stats.getCount() == 0L) null
+                else
                   fieldType match {
-                    case IntegerType | LongType =>
-                      // SUM widens to LongType in schema, always return Long
-                      val longVal: Long = Math.round(sumResult.getSum)
-                      java.lang.Long.valueOf(longVal)
-                    case FloatType | DoubleType => sumResult.getSum
-                    case _ =>
-                      logger.debug(s"AGGREGATION TYPE: Unexpected field type for SUM on '$fieldName': $fieldType, returning as Double")
-                      sumResult.getSum
+                    case IntegerType | LongType => java.lang.Long.valueOf(Math.round(stats.getSum))
+                    case _                      => stats.getSum
                   }
-                } else {
-                  // SUM widens integer types to Long in schema, so always return Long
-                  fieldType match {
-                    case IntegerType | LongType => java.lang.Long.valueOf(0L)
-                    case FloatType | DoubleType => 0.0
-                    case _                      => java.lang.Long.valueOf(0L)
-                  }
-                }
-                logger.debug(s"SIMPLE AGGREGATE EXECUTION: SUM result for '$aggName': $sumValue")
-                aggregationResults += sumValue
-              } else {
-                logger.debug(s"SIMPLE AGGREGATE EXECUTION: No SUM aggregation result for '$aggName'")
-                aggregationResults += (fieldType match {
-                  case IntegerType | LongType => java.lang.Long.valueOf(0L)
-                  case FloatType | DoubleType => 0.0
-                  case _                      => 0L
-                })
-              }
+              logger.debug(s"SIMPLE AGGREGATE EXECUTION: SUM result for '$aggName': $sumValue")
+              aggregationResults += sumValue
 
             case avg: Avg =>
               // AVG should be automatically transformed by Spark into SUM + COUNT when supportCompletePushDown=false
@@ -957,35 +942,19 @@ class IndexTables4SparkSimpleAggregateReader(
           }
       }
 
-      // Check if we have any matching documents by looking for a COUNT or COUNT(*) aggregation
-      // For splits with no matches, we should not emit a row to avoid polluting MIN/MAX with zeros
-      val hasMatchingDocs = {
-        // Find the index of COUNT or COUNT(*) aggregation
-        val countIndex = partition.aggregation.aggregateExpressions.zipWithIndex.collectFirst {
-          case (_: Count, idx)     => idx
-          case (_: CountStar, idx) => idx
-        }
-
-        countIndex match {
-          case Some(idx) if idx < aggregationResults.length =>
-            // Check if the COUNT result is 0
-            aggregationResults(idx) match {
-              case count: java.lang.Long => count != 0L
-              case count: Long           => count != 0L
-              case _                     => true // If not a Long, assume we have data
-            }
-          case _ =>
-            // No COUNT aggregation present, we can't determine if split is empty
-            // Assume it has data to be safe
-            true
-        }
+      val empty = SimpleAggregateEmptyResult.hasNoMatches(
+        partition.aggregation,
+        i =>
+          aggregationResults(i) match {
+            case count: java.lang.Long => count > 0L
+            case _                     => false
+          }
+      ) {
+        SimpleAggregateEmptyResult.hasMatches(searcher, splitQuery)
       }
 
-      if (!hasMatchingDocs) {
-        logger.debug(
-          s"SIMPLE AGGREGATE EXECUTION: No matching documents in split ${partition.split.path}, skipping result row"
-        )
-        Array.empty[InternalRow]
+      if (empty) {
+        Array(SimpleAggregateEmptyResult.row(partition.aggregation))
       } else {
         // Create a single row with all aggregation results
         val row = InternalRow.fromSeq(aggregationResults.toSeq)
@@ -1054,18 +1023,6 @@ class IndexTables4SparkSimpleAggregateReader(
       fieldName
     }
 
-  /**
-   * Read fast fields from docMappingJson metadata in the split. Uses cached DocMappingMetadata to avoid repeated JSON
-   * parsing.
-   */
-  private def getFastFieldsFromDocMapping(): Set[String] = {
-    // Use cached DocMappingMetadata - no JSON parsing here
-    val metadata = EnhancedTransactionLogCache.getDocMappingMetadata(partition.split)
-    if (metadata.fastFields.isEmpty) {
-      logger.debug("DOC MAPPING: No fast fields found in split metadata")
-    }
-    metadata.fastFields
-  }
 }
 
 /**
@@ -1189,6 +1146,7 @@ class IndexTables4SparkMultiSplitSimpleAggregateReader(
             // Detect if values are Long or Double by looking at first non-null result
             val firstValue = results.find(r => !r.isNullAt(idx)).map(_.get(idx, null))
             firstValue match {
+              case None => null
               case Some(_: java.lang.Long) =>
                 val totalSum = results.filter(!_.isNullAt(idx)).map(_.getLong(idx)).sum
                 java.lang.Long.valueOf(totalSum): Any

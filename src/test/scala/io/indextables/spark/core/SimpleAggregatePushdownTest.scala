@@ -17,7 +17,7 @@
 
 package io.indextables.spark.core
 
-import org.apache.spark.sql.{DataFrame, SaveMode}
+import org.apache.spark.sql.{DataFrame, Row, SaveMode}
 import org.apache.spark.sql.functions._
 
 import io.indextables.spark.TestBase
@@ -27,6 +27,236 @@ import io.indextables.spark.TestBase
  * without GROUP BY clauses.
  */
 class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.testutils.NativeLibraryTestGuard {
+  for {
+    layout <- Seq("regular", "HYBRID", "DISABLED")
+    arrow  <- Seq(true, false)
+  }
+    test(s"filtered counts and metrics should match Parquet ($layout, Arrow=$arrow)") {
+      assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
+
+      withTempPath { source =>
+        withTempPath { index =>
+          val data = createTestData()
+            .withColumn("payment_id", col("score").cast("long"))
+            .withColumn(
+              "optional_score",
+              when(col("score") === 30, lit(0)).when(col("score") =!= 10, col("score"))
+            )
+            .coalesce(1)
+          data.write.mode(SaveMode.Overwrite).parquet(source)
+          if (layout == "regular")
+            data.write
+              .format(INDEXTABLES_FORMAT)
+              .option("spark.indextables.indexing.fastfields", "score,rating,payment_id,optional_score")
+              .mode(SaveMode.Overwrite)
+              .save(index)
+          else
+            spark
+              .sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")
+              .collect()
+
+          val raw = spark.read.parquet(source)
+          for (splitsPerTask <- Seq("1", "2")) {
+            val indexed = spark.read
+              .format(INDEXTABLES_FORMAT)
+              .option("spark.indextables.read.mode", "complete")
+              .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
+              .option("spark.indextables.read.aggregate.splitsPerTask", splitsPerTask)
+              .load(index)
+
+            def checksum(df: DataFrame, filter: String): DataFrame =
+              df.where(filter).selectExpr("COUNT(*)", "SUM(score)", "MIN(score)", "MAX(score)")
+
+            def countIsNull(df: DataFrame): Boolean = {
+              df.collect()
+              df.queryExecution.executedPlan.executeCollect().head.isNullAt(0)
+            }
+
+            val positive = checksum(indexed, "payment_id = 10")
+            positive.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+            positive.collect().toSeq shouldBe checksum(raw, "payment_id = 10").collect().toSeq
+
+            def groups(df: DataFrame): DataFrame =
+              df.where("payment_id = 11").groupBy("category").count()
+            val grouped = groups(indexed)
+            grouped.queryExecution.executedPlan.toString should include("IndexTables4SparkGroupByAggregateScan")
+            grouped.collect().toSeq shouldBe groups(raw).collect().toSeq
+            grouped.collect() shouldBe empty
+
+            withClue(s"splitsPerTask=$splitsPerTask: ") {
+              val missing = checksum(indexed, "payment_id = 11")
+              missing.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+              val expected = checksum(raw, "payment_id = 11").collect().toSeq
+              expected shouldBe Seq(Row(0L, null, null, null))
+              missing.collect().toSeq shouldBe expected
+              countIsNull(missing) shouldBe countIsNull(checksum(raw, "payment_id = 11"))
+              val countOnly = indexed.where("payment_id = 11").selectExpr("COUNT(*)")
+              countOnly.collect().toSeq shouldBe Seq(Row(0L))
+              countIsNull(countOnly) shouldBe false
+              val pruned = checksum(indexed, "score < 0")
+              pruned.collect().toSeq shouldBe checksum(raw, "score < 0").collect().toSeq
+              countIsNull(pruned) shouldBe false
+
+              val countMismatches =
+                Seq("payment_id = 11" -> 0L, "payment_id = 10" -> 0L, "payment_id = 20" -> 1L, "score < 0" -> 0L)
+                  .collect {
+                    case (filter, expectedCount) if {
+                          def countColumn(df: DataFrame): DataFrame =
+                            df.where(filter).selectExpr("COUNT(optional_score)")
+                          val counted = countColumn(indexed)
+                          counted.queryExecution.executedPlan.toString should include(
+                            "IndexTables4SparkSimpleAggregateScan"
+                          )
+                          val rawCount = countColumn(raw)
+                          rawCount.collect().toSeq shouldBe Seq(Row(expectedCount))
+                          counted.collect().toSeq shouldBe rawCount.collect().toSeq
+                          countIsNull(counted) != countIsNull(rawCount)
+                        } =>
+                      filter
+                  }
+              countMismatches shouldBe empty
+
+              val mixedCounts = Seq(
+                Seq("COUNT(score)", "COUNT(optional_score)", "SUM(rating)") -> Row(1L, 0L, 1.5),
+                Seq("COUNT(optional_score)", "COUNT(score)", "SUM(rating)") -> Row(0L, 1L, 1.5),
+                Seq("COUNT(score)", "COUNT(*)", "SUM(rating)")              -> Row(1L, 1L, 1.5)
+              )
+              val comparisons = mixedCounts.map {
+                case (expressions, expectedRow) =>
+                  val actual = indexed.where("payment_id = 10").selectExpr(expressions: _*)
+                  actual.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+                  val expected = raw.where("payment_id = 10").selectExpr(expressions: _*).collect().toSeq
+                  expected shouldBe Seq(expectedRow)
+                  val noMatch = indexed.where("payment_id = 11").selectExpr(expressions: _*)
+                  noMatch.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+                  noMatch.collect()
+                  val emptyPartial = noMatch.queryExecution.executedPlan.executeCollect().head
+                  emptyPartial.isNullAt(0) shouldBe false
+                  emptyPartial.isNullAt(1) shouldBe false
+                  noMatch
+                    .collect()
+                    .toSeq shouldBe raw.where("payment_id = 11").selectExpr(expressions: _*).collect().toSeq
+                  val actualRows = actual.collect().toSeq
+                  (expressions.mkString(", "), actualRows, expected, actual.queryExecution.executedPlan.toString)
+              }
+              comparisons.filter { case (_, actual, expected, _) => actual != expected } shouldBe empty
+
+              val countAndSum = Seq("COUNT(optional_score)", "SUM(optional_score)")
+              val nullSumCases = for {
+                expressions <- Seq(countAndSum, countAndSum :+ "COUNT(*)", Seq("SUM(optional_score)"))
+                (id, count, sum) <- Seq(
+                  (10, 0L, null),
+                  (20, 1L, java.lang.Long.valueOf(20L)),
+                  (30, 1L, java.lang.Long.valueOf(0L))
+                )
+              } yield {
+                def query(df: DataFrame): DataFrame = df.where(s"payment_id = $id").selectExpr(expressions: _*)
+                val actual                          = query(indexed)
+                actual.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+                val expected = query(raw).collect().toSeq
+                val expectedRow = expressions.size match {
+                  case 1 => Row(sum)
+                  case 2 => Row(count, sum)
+                  case 3 => Row(count, sum, 1L)
+                }
+                expected shouldBe Seq(expectedRow)
+                (expressions.mkString(", "), id, actual.collect().toSeq, expected)
+              }
+              nullSumCases.filter { case (_, _, actual, expected) => actual != expected } shouldBe empty
+            }
+          }
+        }
+      }
+    }
+
+  for (arrow <- Seq(true, false))
+    test(s"filtered COUNT(*) should match Parquet with only nullable fast fields (Arrow=$arrow)") {
+      assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
+
+      withTempPath { source =>
+        withTempPath { index =>
+          val data = createTestData()
+            .select(
+              when(col("score") <= 20, col("score")).as("payment_id"),
+              when(col("score") === 10, col("score")).as("nullable_score"),
+              when(col("score") === 20, col("rating")).as("nullable_rating")
+            )
+            .coalesce(1)
+          data.write.mode(SaveMode.Overwrite).parquet(source)
+          data.write
+            .format(INDEXTABLES_FORMAT)
+            .option("spark.indextables.indexing.fastfields", "payment_id,nullable_score,nullable_rating")
+            .mode(SaveMode.Overwrite)
+            .save(index)
+
+          val raw = spark.read.parquet(source)
+          val indexed = spark.read
+            .format(INDEXTABLES_FORMAT)
+            .option("spark.indextables.read.mode", "complete")
+            .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
+            .load(index)
+          indexed.schema.fields.forall(_.nullable) shouldBe true
+
+          val queries = Seq(
+            Seq("COUNT(nullable_score)", "COUNT(*)", "SUM(nullable_rating)") -> Row(1L, 2L, 2.5),
+            Seq("COUNT(*)", "COUNT(nullable_score)", "SUM(nullable_rating)") -> Row(2L, 1L, 2.5)
+          )
+          val mismatches = queries.flatMap {
+            case (expressions, expectedRow) =>
+              def query(df: DataFrame): DataFrame = df.where("payment_id <= 20").selectExpr(expressions: _*)
+              val expected                        = query(raw).collect().toSeq
+              expected shouldBe Seq(expectedRow)
+              val pushed = query(indexed)
+              pushed.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+              val actual = pushed.collect().toSeq
+              if (actual == expected) None else Some((expressions.mkString(", "), actual, expected))
+          }
+          mismatches shouldBe empty
+        }
+      }
+    }
+
+  for {
+    layout <- Seq("PARQUET_ONLY", "HYBRID", "DISABLED")
+    arrow  <- Seq(true, false)
+  }
+    test(s"filtered COUNT of a non-null column should match Parquet ($layout, Arrow=$arrow)") {
+      assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
+
+      withTempPath { source =>
+        withTempPath { index =>
+          val data = spark
+            .range(42, 45, 1, 1)
+            .select(
+              when(col("id") =!= 42, col("id")).as("payment_id"),
+              col("id").as("event_id"),
+              when(col("id") < 44, col("id") + 65).as("latency_ms")
+            )
+          data.write.mode(SaveMode.Overwrite).parquet(source)
+          spark
+            .sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")
+            .collect()
+
+          val indexed = spark.read
+            .format(INDEXTABLES_FORMAT)
+            .schema(data.schema)
+            .option("spark.indextables.read.mode", "complete")
+            .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
+            .load(index)
+          def query(df: DataFrame): DataFrame =
+            df.where("event_id = 42").selectExpr("COUNT(payment_id)", "COUNT(event_id)", "SUM(latency_ms)")
+
+          val expected = query(spark.read.parquet(source)).collect().toSeq
+          expected shouldBe Seq(Row(0L, 1L, 107L))
+          val actual = query(indexed)
+          actual.queryExecution.executedPlan.toString should include(
+            "IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(payment_id), COUNT(*), SUM(latency_ms)]]"
+          )
+          actual.collect().toSeq shouldBe expected
+        }
+      }
+    }
+
   private def createTestData(): DataFrame = {
     import org.apache.spark.sql.types._
     import org.apache.spark.sql.Row

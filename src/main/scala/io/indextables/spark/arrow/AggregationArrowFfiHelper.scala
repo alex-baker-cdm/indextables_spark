@@ -294,7 +294,8 @@ class AggregationArrowFfiHelper extends AutoCloseable {
   def combineSingleRowBatches(
     ffiBatches: Array[ColumnarBatch],
     targetSchema: StructType,
-    arrowTypes: Array[String] = Array.empty
+    arrowTypes: Array[String] = Array.empty,
+    nullColumns: Set[Int] = Set.empty
   ): ColumnarBatch = {
     require(
       ffiBatches.length == targetSchema.fields.length,
@@ -304,10 +305,16 @@ class AggregationArrowFfiHelper extends AutoCloseable {
     val vectors = new Array[ColumnVector](targetSchema.fields.length)
     targetSchema.fields.zipWithIndex.foreach {
       case (targetField, idx) =>
-        val sourceColumn = ffiBatches(idx).column(0) // Each batch has 1 column
-        val targetType   = targetField.dataType
-        val arrowType    = if (idx < arrowTypes.length) arrowTypes(idx) else ""
-        vectors(idx) = castSingleValue(sourceColumn, targetType, arrowType)
+        val targetType = targetField.dataType
+        if (nullColumns.contains(idx)) {
+          val column = new OnHeapColumnVector(1, targetType)
+          column.putNull(0)
+          vectors(idx) = column
+        } else {
+          val sourceColumn = ffiBatches(idx).column(0) // Each batch has 1 column
+          val arrowType    = if (idx < arrowTypes.length) arrowTypes(idx) else ""
+          vectors(idx) = castSingleValue(sourceColumn, targetType, arrowType)
+        }
     }
 
     new ColumnarBatch(vectors, 1)
