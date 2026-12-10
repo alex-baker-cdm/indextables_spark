@@ -19,6 +19,7 @@ from agent_state import AgentState
 from dashboard import serve
 from delivery import Delivery
 from engines import DEFAULT_SOURCE, PHRASES, SUMMARY_COLUMNS, DuckEngine, DuckSummaries, SnowEngine, SparkEngine, manifest, seed, source_uri
+from engines import release_fastfields
 from live_release import LIVE_DAY, land, read_release
 from watcher import tick
 
@@ -46,8 +47,8 @@ def config(path, candidate=None):
     for name in ("scope_timeout_search", "snowflake_result_cache"):
         if type(settings[name]) is not bool:
             raise ValueError(f"{name} must be boolean.")
-    if settings["fastfields"] not in ("hybrid", "parquet_only"):
-        raise ValueError("fastfields must be hybrid or parquet_only.")
+    if settings["fastfields"] not in ("hybrid", "parquet_only", "disabled"):
+        raise ValueError("fastfields must be hybrid, parquet_only, or disabled.")
     for rate in [settings["queries_per_day"], *(settings["hourly_usd"][name] for name in (*TEXT_ROUTES, "structured"))]:
         if not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0:
             raise ValueError("Cost settings must be finite and nonnegative.")
@@ -153,7 +154,7 @@ class Service:
             release = read_release(self)
             if release and (day is None or day == release["day"]):
                 output += self.index().query("text", phrase, details=True, day=day, product=product,
-                                             source=release["source"])
+                                             fastfields=release_fastfields(release), source=release["source"])
             return output[:12]
         return self.measure("indextables", "search_events", run)
 
@@ -163,7 +164,8 @@ class Service:
         release = read_release(self)
         total = engine.count_matches(self.settings["index_mode"], phrase, day, product, self.settings["fastfields"])
         if release and (day is None or day == release["day"]):
-            total += engine.count_matches("text", phrase, day, product, source=release["source"])
+            total += engine.count_matches("text", phrase, day, product,
+                                          fastfields=release_fastfields(release), source=release["source"])
         return total
 
     def scoped(self):

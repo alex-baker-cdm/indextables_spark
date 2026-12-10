@@ -5,7 +5,7 @@ import threading
 import unittest
 import urllib.request
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -13,7 +13,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 
 from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, p95
 from dashboard import status_server
-from engines import SnowEngine, SparkEngine
+from engines import PHRASES, SnowEngine, SparkEngine
+from profile_index import main as profile_index
 from sources import snowflake_connect
 
 
@@ -59,8 +60,65 @@ class CaseSearchTest(unittest.TestCase):
             self.assertEqual(config(BASE / "router.yaml", path)["text"], "optimized")
             self.assertEqual(config(BASE / "router.yaml")["text"], "indextables")
 
+    def test_disabled_fastfields_is_default_and_modes_use_separate_companions(self):
+        router = BASE / "router.yaml"
+        self.assertEqual(config(router)["fastfields"], "disabled")
+        self.assertEqual(config(router, BASE / "candidates/hybrid-fastfields.yaml")["fastfields"], "hybrid")
+        engine = SparkEngine.__new__(SparkEngine)
+        engine.uri = "s3://example/staging/payment-events/v1"
+        engine.spark = Mock()
+        engine.spark.sql.return_value.collect.return_value = []
+        engine.build("text")
+        sql = engine.spark.sql.call_args.args[0]
+        self.assertIn("FASTFIELDS MODE DISABLED", sql)
+        self.assertIn(f"AT LOCATION '{engine.uri}/companion-text-disabled'", sql)
+        self.assertEqual(engine.path("text"), f"{engine.uri}/companion-text-disabled")
+        self.assertEqual(engine.path("text", "hybrid"), f"{engine.uri}/companion-text")
+        self.assertEqual(engine.path("text", "parquet_only"), f"{engine.uri}/companion-text-parquet-only")
+
     def test_p95_is_nearest_rank(self):
         self.assertEqual(p95(list(range(1, 101))), 95)
+
+    def test_latency_profile_uses_hybrid_for_warmup_and_samples(self):
+        with tempfile.TemporaryDirectory() as work, patch("profile_index.SparkEngine") as factory, \
+                patch("sys.argv", ["profile_index.py", "--jar", "indextables.jar", "--work", work]), \
+                patch("builtins.print"):
+            engine = factory.return_value
+            target = "s3://example/staging/companion-text"
+            engine.path.return_value = target
+            engine.search_frame.return_value.collect.return_value = []
+            profile_index()
+        engine.path.assert_called_once_with("text", fastfields="hybrid")
+        self.assertEqual(engine.query.call_args_list, [call("text", phrase, fastfields="hybrid") for phrase in PHRASES])
+        self.assertEqual(engine.search_frame.call_args_list, [call(target, phrase) for phrase in PHRASES * 3])
+
+    def test_active_release_uses_its_companion_for_counts_and_search(self):
+        source = "s3://example/staging/release"
+        day = "2026-01-15"
+        engine = SparkEngine.__new__(SparkEngine)
+        engine.uri = "s3://example/staging/baseline"
+        engine.spark = Mock()
+        engine.spark.sql.return_value.collect.return_value = [(day, "bank", 10, 2)]
+        engine.register_index = Mock()
+        service = Mock()
+        service.settings = {"index_mode": "text", "fastfields": "disabled", "prewarm": False}
+        service.index.return_value = engine
+        service.measure.side_effect = lambda route, query_type, fn: fn()
+        engine.query = Mock(return_value=[])
+        engine.count_matches = Mock(return_value=2)
+        for marker, mode, suffix in (({}, "hybrid", ""), ({"fastfields": "disabled"}, "disabled", "-disabled")):
+            release = {"source": source, "day": day, **marker}
+            engine.register_index.reset_mock()
+            self.assertEqual(engine.payment_counts("text", "disabled", release), [(day, "bank", 20, 4)])
+            self.assertEqual(engine.register_index.call_args_list, [
+                call(f"{engine.uri}/companion-text-disabled"), call(f"{source}/companion-text{suffix}")])
+            with patch("case_search.read_release", return_value=release):
+                Service.search_events(service, "bank route rejected", day, "bank")
+                self.assertEqual(Service.count_event_matches(service, "bank route rejected", day, "bank"), 4)
+            engine.query.assert_called_with("text", "bank route rejected", details=True, day=day,
+                                            product="bank", fastfields=mode, source=source)
+            engine.count_matches.assert_called_with("text", "bank route rejected", day, "bank",
+                                                    fastfields=mode, source=source)
 
     def test_only_spike_fires(self):
         rows = [(f"2026-01-0{i}", "card", "payments", 1000, 1, .001, 80) for i in range(1, 5)]
@@ -175,7 +233,7 @@ class CaseSearchTest(unittest.TestCase):
     def test_round_two_candidates_load(self):
         router = BASE / "router.yaml"
         candidates = list((BASE / "candidates").glob("*.yaml"))
-        self.assertEqual(len(candidates), 4)
+        self.assertEqual(len(candidates), 5)
         for path in candidates:
             with self.subTest(path=path.name):
                 candidate = config(router, path)

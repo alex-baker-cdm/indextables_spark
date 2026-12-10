@@ -22,9 +22,10 @@ def main():
     print(json.dumps({"session_start_ms": ms(start)}), flush=True)
     engine.spark.sparkContext.setLogLevel("INFO")
     try:
-        target = engine.path("text")
+        fastfields = "hybrid"
+        target = engine.path("text", fastfields=fastfields)
         for phrase in PHRASES:
-            engine.query("text", phrase)
+            engine.query("text", phrase, fastfields=fastfields)
         for i in range(9):
             phrase = PHRASES[i % len(PHRASES)]
             start = perf_counter()

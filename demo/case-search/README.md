@@ -106,10 +106,11 @@ From round 2 onward, FTS remains a measured comparator, even if it is fastest, b
 | --- | --- |
 | `scoped-timeout-search.yaml` | Pushes date/product filters into the IndexTables SQL for the same scoped workload measured in both variants. Baseline filters the collected rows in Python. |
 | `parquet-fastfields.yaml` | Uses a separately built Parquet-only fast-field companion. An operator runs `build-index --mode text` with a full router config set to `fastfields: parquet_only` before the round; the round never builds an index. |
+| `hybrid-fastfields.yaml` | Compares the existing HYBRID companion (`companion-text`) against the default DISABLED companion (`companion-text-disabled`). |
 | `prewarm-index.yaml` | Prewarms the existing companion; benchmark excludes prewarm time and measures steady-state requests. |
 | `snowflake-result-cache.yaml` | Allows Snowflake to reuse unchanged summary results in its own session. Run against Snowflake, not `--local`; it does not change warehouse settings or shared tables. |
 
-The demo companion has one split, so a split-merge candidate would be a no-op on this fixture.
+The default router builds and reads `companion-text-disabled` with `FASTFIELDS MODE DISABLED`. To build it on staging, run `CASE_SEARCH_ENV=staging python case_search.py build-index --mode text` with the staging Spark dependencies. The live companion must be rebuilt with DISABLED after the meeting before deploying the new default; the existing HYBRID companion is not overwritten. The demo companion has one split, so a split-merge candidate would be a no-op on this fixture.
 
 See the [recorded rehearsal round](history/README.md) and its [raw measurements](history/rounds.jsonl). This is one observed round, not a production recommendation or a long-running history yet.
 
