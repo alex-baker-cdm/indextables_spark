@@ -28,7 +28,6 @@ import org.apache.spark.sql.connector.read.{
   SupportsPushDownRequiredColumns,
   SupportsPushDownV2Filters
 }
-import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
 import org.apache.spark.sql.sources.{Filter, IsNotNull, IsNull, StringContains, StringEndsWith, StringStartsWith}
 import org.apache.spark.sql.types.{StructType, TimestampType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
@@ -94,9 +93,7 @@ class IndexTables4SparkScanBuilder(
 
   // Bucket aggregation state (DateHistogram, Histogram, Range)
   private var _bucketConfig: Option[BucketAggregationConfig] = None
-  private lazy val bucketRelation =
-    IndexTables4SparkScanBuilder.getCurrentRelation().collect { case relation: DataSourceV2Relation => relation }
-  private lazy val plannedBucketConfig = bucketRelation.flatMap(V2BucketExpressionRule.getBucketConfig)
+  private lazy val plannedBucketConfig                       = V2BucketExpressionRule.getBucketConfig(options)
 
   // Inject companion mode config from transaction log metadata (lazy, computed once).
   // Resolves credentials for parquet file access on the driver so executors can use them.
@@ -689,7 +686,7 @@ class IndexTables4SparkScanBuilder(
 
         logger.debug(s"BUILD: Creating IndexTables4SparkScan on instance ${System.identityHashCode(this)} with ${effectiveFilters.length} pushed filters")
         effectiveFilters.foreach(filter => logger.debug(s"BUILD:   - Creating scan with filter: $filter"))
-        val hasTimestampResidual = effectiveUnsupportedFilters.exists(hasDeferredTimestampRange)
+        val hasTimestampResidual = _unsupportedFilters.exists(hasDeferredTimestampRange)
         new IndexTables4SparkScan(
           sparkSession,
           transactionLog,
