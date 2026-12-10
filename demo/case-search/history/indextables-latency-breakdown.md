@@ -24,6 +24,25 @@ On the same 2M fixture, Spark 3.5.3 and released IndexTables 0.5.5, 30 interleav
 
 In the separate [PR #6](https://github.com/alex-baker-cdm/indextables_spark/pull/6) test (20M rows, 14 daily splits, 40 runs per configuration), four native transaction-log calls took about 230 ms per query. That measures broader transaction-log work on a different workload than our 36.839 ms median factory-and-metadata probe; our result neither reproduces nor contradicts the 230 ms figure. PR #6 planned 1 split instead of 14 in PARQUET_ONLY and returned the same 12 displayed records. Split open took under 1 ms and execution saved about 7.5 ms, but end-to-end p50 rose from 611 to 662 ms and p95 fell from 731 to 706 ms. This shows pruning, not a demonstrated latency win. The demo remains pinned to PR #3 for the fix comparison.
 
+## Where split planning runs (30 instrumented 2M queries)
+
+Phase markers put split planning at **88.4 ms p50 inside physical planning** and **0.5 ms p50 inside collect** in the follow-up run. The scan's timer covers native filtering (`getPartitionColumns` and `listFilesWithMetadata` when the lazy result isn't already available) plus other split-planning work. It does not time all four native calls independently. Optimization is not a measurement of Catalyst CPU: the rest of the call, including any metadata/statistics work, remains unseparated.
+
+This table uses the actual lower-median and p95 **total-time samples** from the separate instrumented phase run, not a sum of independent percentiles. Every timed millisecond belongs to one row.
+
+| Exclusive wall-time component | Sample 20 (ms) | Sample 15 (ms) |
+| --- | ---: | ---: |
+| Provider load and view registration, including metadata/schema | 72.848 | 84.381 |
+| SQL construction and analysis | 5.212 | 7.741 |
+| Optimization call, metadata/statistics not broken out | 221.964 | 215.930 |
+| Split planning inside physical planning | 88.700 | 91.000 |
+| Rest of physical planning | 1.723 | 2.002 |
+| Split planning inside collect | 0.400 | 0.400 |
+| Rest of collect, including execution, scheduling and Python transfer | 89.456 | 109.294 |
+| **Total** | **480.303** | **510.748** |
+
+The **~230 ms** in PR #6 is a different workload's native-call total, not a separate phase to add to this table; at least the split-filtering work is inside the physical-planning window here. The PR #5 S3 version lookup checks overlapping freshness concerns, but lists filenames without doing the same filtering, metadata or schema work. Neither measurement establishes where the other PR's four calls landed or how much optimization time was native; assigning exact per-call costs requires matching call traces on the same workload.
+
 ## Historical nine-sample profile before round 2
 
 2,000,000 raw events in S3, one companion split, IndexTables 0.5.5 and local Spark 3.5.3. One session, three untimed warm-ups, then nine timed searches interleaved with `SELECT id FROM range(1)`. Session startup was **3,771.620 ms**, not included in per-query measurements. All times below are ms.

@@ -80,7 +80,7 @@ class Delivery:
         except OSError:
             return False
 
-    def update(self, events, evaluated, parity=()):
+    def update(self, events, evaluated, parity=(), resolution=None, *, summary_checked=False, active_release=None):
         if not self.url and not self.dry_run:
             return
         filename = "delivery-dry-run.json" if self.dry_run else "delivery.json"
@@ -97,21 +97,39 @@ class Delivery:
             event = active[ident]["event"]
             if event["kind"] not in evaluated:
                 continue
-            measurements = None
-            if event["kind"] == "search_parity_mismatch":
-                route = json.loads(event["detail"])["route"]
-                measurements = next((row for row in parity if row["route"] == route and row["parity"]), None)
-                if measurements is None:
-                    continue
+            measurements = self.resolution_measurements(event, parity, resolution or {}, summary_checked, active_release)
+            if measurements is None:
+                continue
             payload = self.payload(event, resolved=True, measurements=measurements)
             if self.send(payload):
-                detail = {"original": ident, "kind": event["kind"]}
-                if measurements is not None:
-                    detail["measurements"] = payload["measurements"]
+                detail = {"original": ident, "kind": event["kind"], "webhook_event_id": payload["event_id"],
+                          "measurements": payload["measurements"]}
                 self.state.event("resolved", "info", "none", detail,
                                  [ident, active[ident]["sent_at"]])
                 del active[ident]
         self.state.write_snapshot(filename, active)
+
+    def resolution_measurements(self, event, parity, resolution, summary_checked, active_release):
+        kind = event["kind"]
+        opening = json.loads(event["detail"])
+        if kind == "search_parity_mismatch":
+            return next((row for row in parity if row["route"] == opening["route"] and row["parity"]), None)
+        if kind == "query_latency_regression":
+            return next((row for (event_kind, identity), row in resolution.items()
+                         if event_kind == kind and self.state.find_event(kind, list(identity),
+                             event["severity"], event["action"], {})["id"] == event["id"]), None)
+        fields = {"payment_failure_spike": ("day", "product", "service"),
+                  "payment_reconciliation_mismatch": ("day", "product")}
+        identity = tuple(opening.get(key) for key in fields.get(kind, ()))
+        current = resolution.get((kind, identity))
+        if kind != "payment_failure_spike":
+            return current
+        if (current is None and summary_checked and not active_release and opening.get("planted")
+                and opening.get("release")):
+            return {"day": opening["day"], "product": opening["product"], "service": opening["service"],
+                    "attempted": 0, "failed": 0, "failure_rate": None, "p95_latency_ms": None,
+                    "summary_row_present": False, "planted": True, "cleared_by": "reset"}
+        return {**current, "planted": bool(opening.get("planted"))} if current is not None else None
 
     @staticmethod
     def historical_incident(event):

@@ -52,6 +52,7 @@ def serve(open_service, args, settings):
                             "telemetry": state.recent("QUERY_TELEMETRY", 180),
                             "events": state.recent("AGENT_EVENTS", 40),
                             "decisions": state.recent("AGENT_DECISIONS", 40),
+                            "findings": state.recent("AGENT_FINDINGS", 40),
                             "rounds": latest["rounds"] if latest else [],
                             "store": settings["structured"],
                         }

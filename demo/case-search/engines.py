@@ -255,15 +255,20 @@ class SparkEngine:
             builder = builder.config("spark.jars", jars)
         if master.startswith("local"):
             builder = builder.config("spark.indextables.cache.disk.path", str(workspace / "spark-cache"))
-        builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
-                   .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
-                   .config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
-                   .config("spark.hadoop.fs.s3a.aws.credentials.provider",
-                           "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
-                           else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
+        builder = builder.config("spark.hadoop.fs.s3a.endpoint", f"s3.{session.region_name}.amazonaws.com")
+        if session.get_credentials().method == "iam-role":
+            builder = builder.config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                                     "org.apache.hadoop.fs.s3a.auth.IAMInstanceCredentialsProvider")
+        else:
+            builder = (builder.config("spark.hadoop.fs.s3a.access.key", creds.access_key)
+                       .config("spark.hadoop.fs.s3a.secret.key", creds.secret_key)
+                       .config("spark.hadoop.fs.s3a.aws.credentials.provider",
+                               "org.apache.hadoop.fs.s3a.TemporaryAWSCredentialsProvider" if creds.token
+                               else "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"))
+            if creds.token:
+                builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
         if creds.token:
             builder = builder.config("spark.indextables.aws.sessionToken", creds.token)
-            builder = builder.config("spark.hadoop.fs.s3a.session.token", creds.token)
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 

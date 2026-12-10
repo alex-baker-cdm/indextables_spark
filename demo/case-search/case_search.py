@@ -425,7 +425,15 @@ def main():
     decision.add_argument("event")
     decision.add_argument("--action", required=True)
     decision.add_argument("--reason", required=True)
-    decision.add_argument("--link")
+    decision.add_argument("--link", action="append")
+    decision.add_argument("--session", action="append", default=[])
+    finding = commands.add_parser("finding")
+    finding.add_argument("event")
+    finding.add_argument("--lead", type=int, choices=(1, 2, 3), required=True)
+    finding.add_argument("--verdict", choices=("confirmed", "ruled_out"), required=True)
+    finding.add_argument("--summary", required=True)
+    finding.add_argument("--session", required=True)
+    finding.add_argument("--link")
     live = commands.add_parser("live")
     live.add_argument("--day", default=LIVE_DAY)
     live.add_argument("--reset", action="store_true")
@@ -486,7 +494,11 @@ def main():
             elif args.command == "bench":
                 result(args.output, benchmark(service, args.iterations))
             elif args.command == "decide":
-                result(None, service.agent().decide(args.event, args.action, args.reason, args.link))
+                links = args.link[0] if len(args.link or []) == 1 else args.link
+                result(None, service.agent().decide(args.event, args.action, args.reason, links, args.session))
+            elif args.command == "finding":
+                result(None, service.agent().finding(args.event, args.lead, args.verdict, args.summary,
+                                                     args.session, args.link))
             elif args.command == "live":
                 result(None, land(service, args.day, args.reset))
             elif args.command == "watch":
