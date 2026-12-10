@@ -478,7 +478,7 @@ def main():
         command.add_argument("--output", type=Path)
     round_parser = commands.choices["round"]
     round_parser.add_argument("candidate", type=Path)
-    round_parser.add_argument("--history", type=Path, default=BASE / ".local/history")
+    round_parser.add_argument("--history", type=Path)
     round_parser.add_argument("--pr")
     args = parser.parse_args()
     if args.command == "live" and args.keep and not args.reset:
@@ -490,6 +490,8 @@ def main():
     args.jar = args.jar.resolve()
     args.index_build = args.index_build or args.jar.name
     args.work = args.work.resolve()
+    if args.command == "round" and args.history is None:
+        args.history = (args.work if os.getenv("CASE_SEARCH_ENV") == "staging" else BASE / ".local") / "history"
     key = hashlib.sha256(args.source.encode()).hexdigest()[:16]
     args.rollup_file = args.rollup_file.resolve() if args.rollup_file else args.work / key / "daily.parquet"
     settings = config(args.config)
