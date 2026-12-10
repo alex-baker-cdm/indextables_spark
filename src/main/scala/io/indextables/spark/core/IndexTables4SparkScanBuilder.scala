@@ -93,6 +93,9 @@ class IndexTables4SparkScanBuilder(
   // Bucket aggregation state (DateHistogram, Histogram, Range)
   private var _bucketConfig: Option[BucketAggregationConfig] = None
 
+  private lazy val tableMetadata = transactionLog.getMetadata()
+  private lazy val unfilteredFiles = transactionLog.listFiles()
+
   // Inject companion mode config from transaction log metadata (lazy, computed once).
   // Resolves credentials for parquet file access on the driver so executors can use them.
   private lazy val effectiveConfig: Map[String, String] = {
@@ -101,7 +104,7 @@ class IndexTables4SparkScanBuilder(
       config
     } else {
       try {
-        val metadata    = transactionLog.getMetadata()
+        val metadata    = tableMetadata
         val isCompanion = metadata.configuration.getOrElse("indextables.companion.enabled", "false") == "true"
         if (isCompanion) {
           // Check for table root designator override
@@ -1286,8 +1289,7 @@ class IndexTables4SparkScanBuilder(
     effectiveConfig.contains("spark.indextables.companion.parquetTableRoot")
 
   private lazy val hasParquetOnlyCompanionSplits: Boolean =
-    isCompanionMode &&
-      transactionLog.listFilesWithAllFilters(Seq.empty, Seq.empty).exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
+    isCompanionMode && unfilteredFiles.exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
 
   // Configuration helpers for string pattern filter pushdown
   // Helper to get config value from both options (reader options) and config (session config)
@@ -1685,8 +1687,7 @@ class IndexTables4SparkScanBuilder(
   private def createTantivySchemaForValidation(): io.indextables.tantivy4java.core.Schema = {
     import io.indextables.tantivy4java.core.Schema
 
-    val files = transactionLog.listFiles()
-    val docMappingJson = files.headOption.flatMap(_.docMappingJson).getOrElse {
+    val docMappingJson = unfilteredFiles.headOption.flatMap(_.docMappingJson).getOrElse {
       throw new IllegalStateException(
         "No docMappingJson available in transaction log. Cannot validate IndexQuery syntax."
       )
@@ -2411,8 +2412,7 @@ class IndexTables4SparkScanBuilder(
   /** Get partition columns from the transaction log metadata. */
   private def getPartitionColumns(): Set[String] =
     try {
-      val metadata = transactionLog.getMetadata()
-      metadata.partitionColumns.toSet
+      tableMetadata.partitionColumns.toSet
     } catch {
       case e: Exception =>
         logger.debug(s"PARTITION COLUMNS: Failed to get partition columns from transaction log: ${e.getMessage}")
@@ -2427,8 +2427,7 @@ class IndexTables4SparkScanBuilder(
 
   private def computeDocMappingMetadata(): DocMappingMetadata =
     try {
-      val existingFiles       = transactionLog.listFiles()
-      val firstWithDocMapping = existingFiles.find(_.docMappingJson.isDefined)
+      val firstWithDocMapping = unfilteredFiles.find(_.docMappingJson.isDefined)
       firstWithDocMapping match {
         case Some(addAction) =>
           EnhancedTransactionLogCache.getDocMappingMetadata(addAction)

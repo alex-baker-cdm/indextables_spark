@@ -29,6 +29,7 @@ import org.apache.spark.sql.functions.{avg, col, count, sum}
 import org.apache.hadoop.fs.Path
 
 import io.indextables.spark.transaction.TransactionLogFactory
+import io.indextables.tantivy4java.split.FfiProfiler
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterAll
@@ -444,7 +445,11 @@ class LocalParquetSyncIntegrationTest
                        |WHERE message INDEXQUERY '"processor timeout"'""".stripMargin
         val inclusive = spark.sql(prefix +
           " AND ts >= TIMESTAMP '2026-01-14 00:00:00.000002Z' AND ts < TIMESTAMP '2026-01-14 00:00:00.001Z'")
-        inclusive.collect().map(_.getInt(0)).toSet shouldBe Set(2, 3, 5)
+        FfiProfiler.enable()
+        try {
+          inclusive.collect().map(_.getInt(0)).toSet shouldBe Set(2, 3, 5)
+          FfiProfiler.snapshot().get("txlog_snapshot").getCount shouldBe 2L
+        } finally FfiProfiler.disable()
         val scan = inclusive.queryExecution.executedPlan.collectFirst { case batch: BatchScanExec => batch.scan }.get
         val metrics = scan.reportDriverMetrics().map(metric => metric.name() -> metric.value()).toMap
         metrics("resultFiles") shouldBe 3L
