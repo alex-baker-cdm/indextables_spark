@@ -30,18 +30,18 @@ Phase markers put split planning at **88.4 ms p50 inside physical planning** and
 
 This table uses the actual lower-median and p95 **total-time samples** from the separate instrumented phase run, not a sum of independent percentiles. Every timed millisecond belongs to one row.
 
-| Exclusive wall-time component | Sample 20 (ms) | Sample 15 (ms) |
-| --- | ---: | ---: |
-| Provider load and view registration, including metadata/schema | 72.848 | 84.381 |
-| SQL construction and analysis | 5.212 | 7.741 |
-| Optimization call, metadata/statistics not broken out | 221.964 | 215.930 |
-| Split planning inside physical planning | 88.700 | 91.000 |
-| Rest of physical planning | 1.723 | 2.002 |
-| Split planning inside collect | 0.400 | 0.400 |
-| Rest of collect, including execution, scheduling and Python transfer | 89.456 | 109.294 |
-| **Total** | **480.303** | **510.748** |
+| Exclusive wall-time component | Sample 20 (ms) | Sample 15 (ms) | PR #5 cache hit | PR #7 fresh plan |
+| --- | ---: | ---: | --- | --- |
+| Provider load and view registration, including metadata/schema | 72.848 | 84.381 | Skipped | Not where the three scan-builder listings originate |
+| SQL construction and analysis | 5.212 | 7.741 | Skipped | Not where the three scan-builder listings originate |
+| Optimization call, metadata/statistics not broken out | 221.964 | 215.930 | Skipped | Reuses two redundant unfiltered listings in scan-builder work; not independently timed here |
+| Split planning inside physical planning | 88.700 | 91.000 | Cached plan avoids the first filtered listing | Keeps filtered listing |
+| Rest of physical planning | 1.723 | 2.002 | Skipped | No exclusive saving isolated here |
+| Split planning inside collect | 0.400 | 0.400 | Execution still runs | Keeps filtered listing when needed |
+| Rest of collect, including execution, scheduling and Python transfer | 89.456 | 109.294 | Execution still runs | No exclusive saving isolated here |
+| **Total** | **480.303** | **510.748** | Adds a separate per-query S3 version lookup | No version-checking change |
 
-The **~230 ms** in PR #6 is a different workload's native-call total, not a separate phase to add to this table; at least the split-filtering work is inside the physical-planning window here. The PR #5 S3 version lookup checks overlapping freshness concerns, but lists filenames without doing the same filtering, metadata or schema work. Neither measurement establishes where the other PR's four calls landed or how much optimization time was native; assigning exact per-call costs requires matching call traces on the same workload.
+The [PR #7](https://github.com/alex-baker-cdm/indextables_spark/pull/7) follow-up identifies the **~230 ms** in PR #6 as four warm `listFilesArrow` calls (~57 ms each), excluding `nativeGetSnapshotInfo` (~29 ms per call). Three unfiltered listings come from scan-builder work: detecting PARQUET_ONLY, getting doc-mapping metadata and validating the INDEXQUERY schema. Those are filter pushdown/build operations during V2 optimization, not provider view registration. The fourth is the filtered scan listing; `getFilteredActions` is lazy and may first execute in `estimateStatistics` or in `planInputPartitions`. Our phase markers captured it predominantly in physical planning on the 2M **HYBRID** fixture. We did not measure the exact locations or costs of all four calls in the same run, so do not subtract 230 ms from these numbers. PR #7 reduces four listings to two and measured 664 → 400 ms p50 on 20M PARQUET_ONLY with identical 4,780 uncapped IDs. PR #5 avoids fresh planning entirely on a version-checked cache hit; PR #7 makes a fresh plan cheaper. The 81 ms S3 filename version lookup and the 37 ms metadata probe are narrower, separately timed operations, not additional rows in the before-path table.
 
 ## Historical nine-sample profile before round 2
 
