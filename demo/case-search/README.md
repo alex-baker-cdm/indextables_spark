@@ -67,6 +67,8 @@ python case_search.py decide EVENT_ID --action investigate --reason 'Evidence su
 python case_search.py --jar indextables.jar live --reset
 ```
 
+Reset clears the live release and hides that incident thread from the default dashboard without deleting its history. Use `live --reset --keep` after a real demo to reset the data while keeping that thread visible. Use **Show rehearsals** to review hidden threads and steps.
+
 The January 15 bank routing incident is **planted**. The live command registers a separate synthetic day and builds its companion with Spark before publishing summaries; reset restores the baseline without deleting S3 data. The January 14 synthetic timeout remains available. Neither is the IndexTables bug: the released 0.5.5 PARQUET_ONLY date filter gives different IDs from raw Parquet, while HYBRID is the control. Compare `watch --once --dry-run` with released and [PR #3](https://github.com/alex-baker-cdm/indextables_spark/pull/3) JARs, passing the commit as `--index-build` for the fixed JAR.
 
 Use `watch --dry-run` for rehearsal without sending webhook traffic. The loop reads the webhook URL and secret from SSM in `us-east-1`, under `/capone-demo/agent-webhook/`; it delivers a finding on first detection, at most once per six hours while active, and once on resolution. The [runbooks](runbooks/) describe what investigators should verify. A decision can also be written with `POST /api/decisions` and JSON `{"event_id":"…","action":"…","reason":"…","link":"https://…"}`, authenticated by the configured bearer token `DEMO_DECISION_TOKEN`.

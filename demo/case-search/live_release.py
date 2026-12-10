@@ -1,5 +1,6 @@
 import json
 from datetime import date
+from uuid import uuid4
 
 from engines import credentials, dataset
 
@@ -13,12 +14,26 @@ def read_release(service):
     return json.loads(marker.read_text()) if marker.exists() else None
 
 
-def land(service, day, reset):
+def incident_identity(day, product, name, release):
+    identity = [day, product, name]
+    if release and release.get("run_id"):
+        identity.append(release["run_id"])
+    return identity
+
+
+def land(service, day, reset, keep=False):
     if day != LIVE_DAY:
         raise ValueError(f"This fixture follows the last baseline day. Use --day {LIVE_DAY}.")
     marker = service.workspace / "active-release.json"
+    active = read_release(service)
     if reset:
         service.publish_rollup()
+        if active and not keep:
+            state = service.agent()
+            ident = state.find_event("payment_failure_spike",
+                                    incident_identity(day, "bank", "payments", active),
+                                    "warning", "investigate", {})["id"]
+            state.mark_rehearsal(ident)
         marker.unlink(missing_ok=True)
         return {"planted": True, "reset": True, "day": day}
 
@@ -53,6 +68,7 @@ def land(service, day, reset):
     if any(row["status"] not in {"success", "no_action"} for row in builds):
         raise RuntimeError(f"Release index did not complete: {[row['status'] for row in builds]}")
     service.publish_rollup(source)
-    release = {"day": day, "rows": 168000, "source": source, "release": RELEASE, "planted": True}
+    release = active or {"day": day, "rows": 168000, "source": source, "release": RELEASE,
+                         "planted": True, "run_id": uuid4().hex}
     marker.write_text(json.dumps(release, indent=2) + "\n")
     return {**release, "index_build": builds}

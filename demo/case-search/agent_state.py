@@ -23,6 +23,7 @@ TABLES = {
         ("verdict", "VARCHAR"), ("summary", "VARCHAR"), ("session", "VARCHAR"), ("link", "VARCHAR"),
     ),
     "AGENT_SNAPSHOTS": (("ts", "TIMESTAMP_TZ"), ("snapshot", "VARCHAR")),
+    "AGENT_REHEARSALS": (("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("rehearsal", "BOOLEAN")),
 }
 
 
@@ -66,7 +67,7 @@ class AgentState:
 
     @staticmethod
     def values(name, record):
-        return [("TIMESTAMP_TZ", datetime.fromisoformat(record[key])) if kind == "TIMESTAMP_TZ"
+        return [("TIMESTAMP_TZ", datetime.fromisoformat(record[key])) if kind == "TIMESTAMP_TZ" and record.get(key)
                 else record.get(key) for key, kind in TABLES[name]]
 
     def recent(self, name, limit=2000):
@@ -136,6 +137,18 @@ class AgentState:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(event, indent=2) + "\n")
         return event
+
+    def mark_rehearsal(self, event_id, ts=None):
+        self.write("AGENT_REHEARSALS", {"ts": ts, "event_id": event_id, "rehearsal": True})
+
+    def rehearsals(self):
+        if not self.snow:
+            return self.recent("AGENT_REHEARSALS")
+        rows = self.snow.execute(
+            f"SELECT ts, event_id, rehearsal FROM {self.table('AGENT_REHEARSALS')} WHERE dataset = ?",
+            (self.source,))
+        return [{"ts": ts.isoformat() if ts else None, "event_id": ident, "rehearsal": rehearsed}
+                for ts, ident, rehearsed in rows]
 
     def require_event(self, ident):
         if len(ident) != 16 or any(c not in "0123456789abcdef" for c in ident):

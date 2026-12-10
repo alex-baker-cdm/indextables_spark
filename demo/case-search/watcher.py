@@ -4,6 +4,7 @@ from pathlib import Path
 
 from agent_state import utc_now
 from engines import parity_scope
+from live_release import incident_identity
 
 
 def aggregate_payments(rows):
@@ -56,7 +57,8 @@ def tick(service, detect, p95, live_source):
             elif alert["day"] == "2026-01-14" and alert["product"] == "card":
                 alert = {**alert, "planted": True}
             raise_event("payment_failure_spike", "warning", "investigate", alert,
-                        [alert["day"], alert["product"], alert["service"]])
+                        incident_identity(alert["day"], alert["product"], alert["service"],
+                                          live_source if alert.get("release") else None))
     mode = service.settings["index_mode"]
     variants = tuple(dict.fromkeys(((mode, service.settings["fastfields"]), ("text", "hybrid"),
                                     ("text", "parquet_only"))))

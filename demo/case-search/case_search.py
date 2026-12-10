@@ -437,6 +437,7 @@ def main():
     live = commands.add_parser("live")
     live.add_argument("--day", default=LIVE_DAY)
     live.add_argument("--reset", action="store_true")
+    live.add_argument("--keep", action="store_true", help="With --reset, keep the incident in the default timeline.")
     web = commands.add_parser("serve")
     web.add_argument("--port", type=int, default=8700)
     query = commands.add_parser("query")
@@ -451,6 +452,8 @@ def main():
     round_parser.add_argument("--history", type=Path, default=BASE / ".local/history")
     round_parser.add_argument("--pr")
     args = parser.parse_args()
+    if args.command == "live" and args.keep and not args.reset:
+        live.error("--keep requires --reset")
     args.source = source_uri(args.source)
     args.jar = args.jar.resolve()
     args.index_build = args.index_build or args.jar.name
@@ -500,7 +503,7 @@ def main():
                 result(None, service.agent().finding(args.event, args.lead, args.verdict, args.summary,
                                                      args.session, args.link))
             elif args.command == "live":
-                result(None, land(service, args.day, args.reset))
+                result(None, land(service, args.day, args.reset, keep=args.keep))
             elif args.command == "watch":
                 if not math.isfinite(args.interval) or args.interval <= 0:
                     parser.error("--interval must be positive and finite.")
