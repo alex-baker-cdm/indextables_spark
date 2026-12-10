@@ -340,6 +340,46 @@ class LocalParquetSyncIntegrationTest
     }
   }
 
+  test("PARQUET_ONLY companion should return timestamp range matches with a phrase query") {
+    withTempPath { tempDir =>
+      val parquetPath = new File(tempDir, "parquet_timestamp_range").getAbsolutePath
+      val indexPath   = new File(tempDir, "companion_timestamp_range").getAbsolutePath
+
+      spark
+        .sql(
+          """SELECT * FROM VALUES
+            |  (1, TIMESTAMP '2026-01-13 23:59:59', 'processor timeout'),
+            |  (2, TIMESTAMP '2026-01-14 00:00:00', 'processor timeout'),
+            |  (3, TIMESTAMP '2026-01-14 12:00:00', 'request complete'),
+            |  (4, TIMESTAMP '2026-01-15 00:00:00', 'processor timeout'),
+            |  (5, CAST(NULL AS TIMESTAMP), 'processor timeout')
+            |AS events(id, ts, message)""".stripMargin
+        )
+        .coalesce(1)
+        .write
+        .parquet(parquetPath)
+
+      val result = spark.sql(
+        s"BUILD INDEXTABLES COMPANION FOR PARQUET '$parquetPath' INDEXING MODES ('message':'text') " +
+          s"FASTFIELDS MODE PARQUET_ONLY AT LOCATION '$indexPath'"
+      )
+      result.collect()(0).getString(2) shouldBe "success"
+
+      spark.read
+        .format(io.indextables.spark.TestBase.INDEXTABLES_FORMAT)
+        .option("spark.indextables.read.mode", "complete")
+        .load(indexPath)
+        .createOrReplaceTempView("companion_timestamp_range")
+      try {
+        val query = """SELECT id FROM companion_timestamp_range
+                      |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'""".stripMargin
+        spark.sql(query).collect().map(_.getInt(0)).toSet shouldBe Set(2, 4)
+        spark.sql(query + " AND ts < TIMESTAMP '2026-01-15'").collect().map(_.getInt(0)).toSet shouldBe Set(2)
+      } finally
+        spark.catalog.dropTempView("companion_timestamp_range")
+    }
+  }
+
   test("INDEXING MODES should be stored in companion metadata") {
     withTempPath { tempDir =>
       val parquetPath = new File(tempDir, "parquet_modes").getAbsolutePath
