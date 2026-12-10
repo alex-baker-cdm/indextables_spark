@@ -119,8 +119,7 @@ class AgentState:
             if self.snow:
                 table = self.table("QUERY_TELEMETRY")
                 rows = [(self.source, *self.values("QUERY_TELEMETRY", record)) for record in self.pending]
-                with self.snow.conn.cursor() as cursor:
-                    cursor.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                self.snow.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             else:
                 for record in self.pending:
                     self.write("QUERY_TELEMETRY", record)

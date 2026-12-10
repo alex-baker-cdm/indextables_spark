@@ -95,7 +95,7 @@ class Service:
         if self.state is None:
             snow = self.summary_store() if self.settings["structured"] == "snowflake" else None
             self.state = AgentState(self.workspace, self.args.source, self.settings, snow,
-                                    buffered=self.args.command == "bench")
+                                    buffered=self.args.command != "watch")
         return self.state
 
     def measure(self, route, query_type, call):

@@ -1,10 +1,19 @@
+import json
 import tempfile
+import threading
 import unittest
-from unittest.mock import Mock, patch
+import urllib.request
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 from pathlib import Path
 
-from case_search import BASE, COMPARATOR_REASON, choose, config, detect, p95
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+
+from case_search import BASE, COMPARATOR_REASON, Service, choose, config, detect, p95
+from dashboard import status_server
 from engines import SnowEngine, SparkEngine
+from sources import snowflake_connect
 
 
 class CaseSearchTest(unittest.TestCase):
@@ -54,6 +63,68 @@ class CaseSearchTest(unittest.TestCase):
         connect.assert_called_once_with(database="TEST_DB", schema="TEST_SCHEMA", role="DEMO_LOADER")
         cursor = connect.return_value.cursor.return_value.__enter__.return_value
         cursor.execute.assert_called_once_with("ALTER SESSION SET USE_CACHED_RESULT = TRUE", ())
+
+    @patch.dict("os.environ", {"SNOWFLAKE_SUMMARY_TABLE": "test_db.test_schema.test_summary"})
+    @patch("engines.snowflake_connect")
+    def test_snowflake_session_is_reused_until_it_goes_stale(self, connect):
+        first, second = MagicMock(name="first"), MagicMock(name="second")
+        first.is_closed.return_value = False
+        second.is_closed.return_value = False
+        connect.side_effect = [first, second]
+        engine = SnowEngine()
+        engine.execute("SELECT a")
+        engine.execute("SELECT b")
+        self.assertEqual(connect.call_count, 1)
+        first.cursor.return_value.__enter__.return_value.execute.assert_any_call("SELECT b", ())
+
+        engine.used -= engine.idle_check_seconds + 1
+        first.cursor.return_value.__enter__.return_value.execute.side_effect = RuntimeError("session expired")
+        engine.execute("SELECT c")
+        self.assertEqual(connect.call_count, 2)
+        first.close.assert_called_once()
+        second.cursor.return_value.__enter__.return_value.execute.assert_any_call("SELECT c", ())
+
+        second.is_closed.return_value = True
+        connect.side_effect = [MagicMock(is_closed=Mock(return_value=False))]
+        engine.execute("SELECT d")
+        self.assertEqual(connect.call_count, 3)
+
+    @patch("snowflake.connector.connect")
+    def test_snowflake_connect_skips_cloud_metadata_probes(self, connect):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+        environment = {"SNOWFLAKE_ACCOUNT": "a", "SNOWFLAKE_USER": "u", "SNOWFLAKE_WAREHOUSE": "w",
+                       "SNOWFLAKE_PRIVATE_KEY": pem}
+        with patch.dict("os.environ", environment):
+            snowflake_connect(database="d")
+            self.assertEqual(connect.call_args.kwargs["platform_detection_timeout_seconds"], 0.0)
+            snowflake_connect(platform_detection_timeout_seconds=0.2)
+            self.assertEqual(connect.call_args.kwargs["platform_detection_timeout_seconds"], 0.2)
+
+    def test_telemetry_is_written_after_the_answer_except_for_the_watcher(self):
+        with tempfile.TemporaryDirectory() as work:
+            settings = {**config(BASE / "router.yaml"), "structured": "duckdb"}
+            for command, buffered in (("query", True), ("search-events", True), ("watch", False)):
+                args = SimpleNamespace(source="s3://example/demo", work=Path(work), command=command)
+                with self.subTest(command=command):
+                    self.assertEqual(Service(args, settings).agent().buffered, buffered)
+
+    def test_dashboard_serves_every_request_from_one_service(self):
+        state = Mock()
+        state.recent.return_value = []
+        state.rehearsals.return_value = []
+        service = Mock()
+        service.agent.return_value = state
+        server = status_server(service, {"structured": "snowflake"}, 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            for _ in range(2):
+                with urllib.request.urlopen(f"http://127.0.0.1:{server.server_port}/api/status") as response:
+                    self.assertEqual(json.loads(response.read())["store"], "snowflake")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual(service.agent.call_count, 2)
 
     def test_round_two_candidates_load(self):
         router = BASE / "router.yaml"

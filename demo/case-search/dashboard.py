@@ -1,11 +1,23 @@
 import json
 import hmac
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
 def serve(open_service, args, settings):
+    with open_service(args, settings) as service, status_server(service, settings, args.port) as server:
+        print(f"http://127.0.0.1:{args.port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+def status_server(service, settings, port):
+    lock = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             if self.path != "/api/decisions":
@@ -26,7 +38,7 @@ def serve(open_service, args, settings):
                     raise ValueError()
                 if link is not None and not isinstance(link, str):
                     raise ValueError()
-                with open_service(args, settings) as service:
+                with lock:
                     data = service.agent().decide(*fields, link)
             except (ValueError, TypeError, KeyError, AttributeError):
                 self.send_error(400, "Invalid decision or unknown event")
@@ -43,7 +55,7 @@ def serve(open_service, args, settings):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
             elif self.path == "/api/status":
                 try:
-                    with open_service(args, settings) as service:
+                    with lock:
                         state = service.agent()
                         snapshots = state.recent("AGENT_SNAPSHOTS", 1)
                         latest = json.loads(snapshots[0]["snapshot"]) if snapshots else None
@@ -71,9 +83,4 @@ def serve(open_service, args, settings):
             self.end_headers()
             self.wfile.write(content)
 
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        print(f"http://127.0.0.1:{args.port}", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
