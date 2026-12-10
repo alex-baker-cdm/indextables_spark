@@ -1,0 +1,159 @@
+{
+  "source": "s3://devin-capone-support-search-438468714515/payment-events/v1",
+  "dataset": {
+    "rows": 2000000,
+    "generator": 1,
+    "files": 8,
+    "timeout_ms": 200
+  },
+  "data_bytes": 31069745,
+  "index_bytes": 81754852,
+  "build": {
+    "wall_ms": null,
+    "jobs": [
+      {
+        "duration_ms": 25158,
+        "splits_created": 1
+      }
+    ]
+  },
+  "latency": {
+    "payment_id": {
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "spark_parquet": {
+        "p50_ms": 1932.158,
+        "p95_ms": 2258.161,
+        "samples_ms": [
+          2258.161,
+          1892.116,
+          1883.867,
+          1932.158,
+          2151.528
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 8,
+            "filesSize": 31069745,
+            "numOutputRows": 580000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 538.385,
+        "p95_ms": 1275.115,
+        "samples_ms": [
+          538.385,
+          530.242,
+          512.741,
+          707.826,
+          1275.115
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/v1/companion-text`",
+            "numOutputRows": 1
+          }
+        ]
+      }
+    },
+    "rare_error": {
+      "signature": [
+        480,
+        464069280,
+        13,
+        1933609
+      ],
+      "spark_parquet": {
+        "p50_ms": 2905.908,
+        "p95_ms": 2988.182,
+        "samples_ms": [
+          2837.679,
+          2891.117,
+          2988.182,
+          2905.908,
+          2923.774
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 8,
+            "filesSize": 31069745,
+            "numOutputRows": 2000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 374.576,
+        "p95_ms": 390.843,
+        "samples_ms": [
+          390.843,
+          374.576,
+          377.297,
+          369.306,
+          362.158
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/v1/companion-text`",
+            "numOutputRows": 480
+          }
+        ]
+      }
+    },
+    "common_scoped": {
+      "signature": [
+        47134,
+        47149204204,
+        55,
+        1999969
+      ],
+      "spark_parquet": {
+        "p50_ms": 3232.473,
+        "p95_ms": 8569.103,
+        "samples_ms": [
+          3354.609,
+          8569.103,
+          3232.473,
+          3093.253,
+          3229.528
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 8,
+            "filesSize": 31069745,
+            "numOutputRows": 2000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 477.64,
+        "p95_ms": 587.539,
+        "samples_ms": [
+          587.539,
+          481.237,
+          477.64,
+          453.339,
+          454.76
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/v1/companion-text`",
+            "numOutputRows": 47134
+          }
+        ]
+      }
+    }
+  },
+  "snowflake_estimate_usd_month": {
+    "data": 0.0007146041350000001,
+    "search_storage_100pct": 0.0007146041350000001
+  },
+  "spark_master": "local[4]"
+}
