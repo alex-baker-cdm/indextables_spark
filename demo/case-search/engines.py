@@ -231,18 +231,27 @@ class SnowEngine:
     def execute(self, sql, params=()):
         with self.lock:
             if not self.healthy():
-                self.conn.close()
-                self.connect()
+                self.reconnect()
             try:
                 return self.run(sql, params)
             except Exception as exc:
-                self.raise_snow(exc)
+                self.used = float("-inf")
+                if not sql.lstrip().upper().startswith("SELECT") or self.healthy():
+                    self.raise_snow(exc)
+            self.reconnect()
+            return self.run(sql, params)
+
+    def reconnect(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
+        self.connect()
 
     def executemany(self, sql, rows):
         with self.lock:
             if not self.healthy():
-                self.conn.close()
-                self.connect()
+                self.reconnect()
             with self.conn.cursor() as cursor:
                 cursor.executemany(sql, rows)
             self.used = time.monotonic()

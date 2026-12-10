@@ -89,6 +89,26 @@ class CaseSearchTest(unittest.TestCase):
         engine.execute("SELECT d")
         self.assertEqual(connect.call_count, 3)
 
+    @patch.dict("os.environ", {"SNOWFLAKE_SUMMARY_TABLE": "test_db.test_schema.test_summary"})
+    @patch("engines.snowflake_connect")
+    def test_snowflake_session_killed_server_side_is_replaced(self, connect):
+        dead, fresh = MagicMock(name="dead"), MagicMock(name="fresh")
+        dead.is_closed.return_value = False
+        fresh.is_closed.return_value = False
+        connect.side_effect = [dead, fresh]
+        engine = SnowEngine()
+        dead_cursor = dead.cursor.return_value.__enter__.return_value
+        dead_cursor.execute.side_effect = RuntimeError("Session no longer exists")
+        fresh.cursor.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = [(1,)]
+
+        self.assertEqual(engine.execute("SELECT a FROM t"), [(1,)])
+        self.assertEqual(connect.call_count, 2)
+        with self.assertRaises(RuntimeError):
+            fresh.cursor.return_value.__enter__.return_value.execute.side_effect = RuntimeError("bad write")
+            engine.execute("INSERT INTO t VALUES (1)")
+        self.assertEqual(fresh.cursor.return_value.__enter__.return_value.execute.call_args_list.count(
+            unittest.mock.call("INSERT INTO t VALUES (1)", ())), 1)
+
     @patch("snowflake.connector.connect")
     def test_snowflake_connect_skips_cloud_metadata_probes(self, connect):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
