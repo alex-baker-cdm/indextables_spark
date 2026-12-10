@@ -12,20 +12,22 @@
 - **Application-level counterpart:** [PR #5](https://github.com/alex-baker-cdm/indextables_spark/pull/5) skips planning on repeat searches; #7 makes each fresh plan cheaper. Over 30 interleaved samples with identical IDs, p50 **581 → 115 ms** and p95 **797 → 142 ms**.
 - **Plan reuse in rehearsal:** The watch loop switched at 02:50 UTC (marked on the timeline); the first warm probe was 82 ms vs 426 ms before. The version check discards stale plans; results aren’t cached, and the live kickoff writes to a separate target.
 - **[Shared latency breakdown](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/history/indextables-latency-breakdown.md#where-split-planning-runs-30-instrumented-2m-queries):** PR #5 avoids fresh planning entirely on a version-checked cache hit; PR #7 makes a fresh plan cheaper.
-- **Realistic-width EMR (interim):** [PR #8](https://github.com/alex-baker-cdm/indextables_spark/pull/8): 55M high-cardinality synthetic events, 23.01 GB in 400 Parquet files; four `r5d.2xlarge` core nodes with L2 on NVMe. HYBRID companion: 3.08 GB, 11 splits, 198 s to build. One cold run per query and route, in fresh Spark applications with fresh L2 paths; results matched within each pair. S3 reads combine instrumented Hadoop and native reads; CPU is Spark task-thread time and excludes native background threads.
+- **Realistic-width EMR:** [PR #8](https://github.com/alex-baker-cdm/indextables_spark/pull/8): 55M high-cardinality synthetic events, 23.01 GB in 400 Parquet files; one `m5d.xlarge` primary and four `r5d.2xlarge` core nodes, with L2 on NVMe. Five paired samples per mode and cache state; every timed pair matched. Both companions had 11 splits: HYBRID 3.08 GB, built in 198 s; DISABLED 3.72 GB, built in 226 s.
 
-  | Query | Wall time, Spark / IndexTables (s) | S3 read, Spark / IndexTables (MB) | Executor CPU, Spark / IndexTables (s) |
-  | --- | ---: | ---: | ---: |
-  | Rare phrase | 17.36 / 10.73 | 22,586 / 55 | 121.9 / 3.2 |
-  | Scoped common phrase | 14.94 / 9.84 | 22,871 / 263 | 74.0 / 5.7 |
-  | Full row by `payment_id` | 7.08 / 3.34 | 5,822 / 3.6 | 20.4 / 2.7 |
-  | Checksum aggregate (HYBRID rebuild) | 3.47 / 21.79 | 49.6 / 1,190 | 3.2 / 178.7 |
-  | SUM only | 3.32 / 3.47 | 49.6 / 3.1 | 3.1 / 3.2 |
+  | Query | HYBRID cold p50 (s) | HYBRID warm p50 (s) | DISABLED cold p50 (s) | DISABLED warm p50 (s) |
+  | --- | ---: | ---: | ---: | ---: |
+  | Rare timeout | 16.9 / 8.0 | 14.3 / 0.39 | 16.94 / 8.47 | 14.27 / 0.46 |
+  | Scoped common phrase | 14.8 / 8.7 | 11.2 / 0.73 | 14.80 / 8.81 | 11.22 / 0.71 |
+  | Full row by `payment_id` | 6.7 / 2.8 | 4.2 / 0.15 | 6.71 / 2.59 | 4.29 / 0.16 |
+  | Checksum aggregate | 3.1 / 21.3 | 0.591 / 0.376 | 3.0 / 3.5 | 0.570 / 0.398 |
+  | SUM only | 2.92 / 3.39 | 0.532 / 0.360 | 2.98 / 3.41 | 0.552 / 0.363 |
 
-  Warm and DISABLED-mode timings are pending.
+  Each pair is Spark / IndexTables. HYBRID cold S3 reads: rare timeout **22,586 / 55 MB**, full row **5,822 / 3.6 MB**, checksum **50 / 1,190 MB**. Rare timeout CPU: **120 / 3.2 s** (Spark task-thread CPU, excluding native background threads). IndexTables’ median measured S3 reads were zero for every warm query. HYBRID PREWARM was cancelled after seven minutes without completing, so its warm numbers are interleaved repeats; DISABLED used PREWARM.
+
+  The cold HYBRID checksum rebuilt fast fields: **88 L2 misses and 88 merges** in four profiled cold pairs vs **110 hits and zero merges** in five warm pairs. DISABLED brought the cold checksum close to Spark, at the cost of a larger index. The smaller SUM-only gap still favored Spark cold in both modes. The timed runs used 0.5.5, without the zero-match fix in PR #9 below. Final cost and termination confirmation are pending.
 
 - **Narrow-fixture EMR:** [Three-node benchmark and diagnosis](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-5-emr-benchmark/demo/case-search/history/scale-benchmark.md). Spark vs IndexTables p50 in ms (ID-filtered aggregate checksum / rare phrase / scoped common phrase): **2M** 395 vs 7,228 / 345 vs 887 / 394 vs 942; **20M** 767 vs 14,170 / 574 vs 882 / 847 vs 924; **200M** 1,729 vs 92,849 / 1,532 vs 2,071 / 3,693 vs 3,834. At 200M this fixture was ~16 compressed bytes per row with four distinct messages, which let Spark answer from dictionaries. Counts matched. IndexTables did not beat a plain Spark scan at p50 on this data and cluster; its only p95 win was the 200M common phrase (4,029 vs Spark’s 4,279 ms). The earlier single-node run is a weak baseline: it shared the machine with other demo work, including fixture writes during timing.
-  - **92.8 s aggregate checksum (open; EMR reruns pending):** This was a pushed `COUNT/SUM/MIN/MAX` over a `payment_id` filter, not a row lookup. It opened all 49 splits. In local testing, pushed `COUNT(*)` triggered a whole-segment fast-field rebuild in HYBRID, but a plain `payment_id` row lookup did not (34 ms with IndexTables vs 48 ms on Parquet, 800k rows on one machine). The documented `FASTFIELDS MODE DISABLED` avoided the rebuild (0/5 vs 5/5 in HYBRID) at the cost of a larger index.
+  - **92.8 s aggregate checksum on the narrow fixture:** This was a pushed `COUNT/SUM/MIN/MAX` over a `payment_id` filter, not a row lookup. It opened all 49 splits. In local testing, pushed `COUNT(*)` triggered a whole-segment fast-field rebuild in HYBRID, but a plain `payment_id` row lookup did not (34 ms with IndexTables vs 48 ms on Parquet, 800k rows on one machine). The documented `FASTFIELDS MODE DISABLED` avoided the rebuild (0/5 vs 5/5 in HYBRID) at the cost of a larger index.
   - **Zero-match count:** A pushed `COUNT(*)` returned `NULL` instead of `0` when nothing matched. [PR #9](https://github.com/alex-baker-cdm/indextables_spark/pull/9) fixes it test-first; results now match raw Parquet.
 - **If Scott asks:** The uncapped 2M-row S3 probe searches “processor timeout”, product `card`, with `ts` in `[2026-01-14, 2026-01-15)`. Raw Parquet and HYBRID match 480 IDs; PARQUET_ONLY returns 0 on 0.5.5 and the same 480 IDs with either PR #3 (`13055d1b`) or PR #6. PR #3 leaves date filtering to Spark because PARQUET_ONLY lacks a native timestamp fast field. No skipping was lost on the original single-split fixture: its manifest had no timestamp bounds.
   - **Cost (fixed jar, live S3; 3 warmups, 12 runs per route):** HYBRID median/p95 **556.84/594.74 ms**; PARQUET_ONLY **613.35/926.99 ms** (~10% slower at the median; p95 is noisy).
