@@ -39,7 +39,7 @@ def tick(service, detect, p95, live_source):
             errors.append({"probe": name, "error_class": type(exc).__name__})
             return None
 
-    previous = state.recent("QUERY_TELEMETRY")
+    previous = state.recent("QUERY_TELEMETRY", 240)
     summary = probe("summary", lambda: service.query("summary", query_type="probe_summary"))
     if summary is not None:
         evaluated.add("payment_failure_spike")
@@ -49,7 +49,7 @@ def tick(service, detect, p95, live_source):
             elif alert["day"] == "2026-01-14" and alert["product"] == "card":
                 alert = {**alert, "planted": True}
             raise_event("payment_failure_spike", "warning", "investigate", alert,
-                        [alert["day"], alert["product"], alert["service"], alert["failed"]])
+                        [alert["day"], alert["product"], alert["service"]])
     mode = service.settings["index_mode"]
     variants = tuple(dict.fromkeys(((mode, service.settings["fastfields"]), ("text", "hybrid"),
                                     ("text", "parquet_only"))))
@@ -83,7 +83,8 @@ def tick(service, detect, p95, live_source):
             evaluated.add("payment_reconciliation_mismatch")
             differences = reconcile(summary, indexed)
             for finding in differences:
-                raise_event("payment_reconciliation_mismatch", "critical", "investigate", finding, finding)
+                raise_event("payment_reconciliation_mismatch", "critical", "investigate", finding,
+                            [finding["day"], finding["product"]])
 
     recent = state.recent("QUERY_TELEMETRY", 200)
     if all(row["index_rows"] is not None and row["raw_rows"] is not None for row in parity):
@@ -93,16 +94,19 @@ def tick(service, detect, p95, live_source):
         current = [r for r in latest if r["query_type"] == query_type and r["status"] == "ok"]
         prior = [r["latency_ms"] for r in previous[-200:] if r["query_type"] == query_type
                  and r["status"] == "ok" and r["config_hash"] == state.config_hash][-20:]
-        if current and len(prior) >= 5:
-            baseline = p95(prior)
+        if current and len(prior) >= 6:
+            baseline = p95(prior[:-1])
             now = current[-1]
-            if now["latency_ms"] > max(1.5 * baseline, baseline + 100):
+            threshold = max(1.5 * baseline, baseline + 100)
+            if now["latency_ms"] > threshold and prior[-1] > threshold:
                 raise_event("query_latency_regression", "warning", "run_optimization_round",
                             {"route": now["route"], "latency_ms": now["latency_ms"], "baseline_p95_ms": baseline,
                              "previous_samples": len(prior)}, [state.config_hash, query_type])
     failing = sum(r["status"] == "error" for r in latest)
     error_rate = failing / len(latest) if latest else 0
-    if errors:
+    recent_errors = [row for row in previous[-20:] if row["status"] == "error"
+                     and row["query_type"].startswith("probe_")]
+    if errors and recent_errors:
         raise_event("query_error_rate", "warning", "investigate",
                     {"rate": error_rate, "errors": errors}, "probe_errors")
     evaluated.add("query_error_rate")

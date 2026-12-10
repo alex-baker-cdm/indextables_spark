@@ -3,9 +3,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from agent_state import AgentState
+from delivery import Delivery
 from watcher import reconcile, tick
 
 
@@ -49,6 +50,26 @@ class WatcherTest(unittest.TestCase):
             self.assertEqual((success["status"], success["rows"]), ("ok", 1))
             self.assertEqual((failed["status"], failed["error_class"]), ("error", "ValueError"))
             self.assertNotIn("payload", str(failed))
+
+    def test_delivery_deduplicates_and_resolves_only_after_successful_evaluation(self):
+        with TemporaryDirectory() as directory, patch("delivery.subprocess.check_output", return_value="test-commit"):
+            state = AgentState(Path(directory), "fixture", {})
+            service = SimpleNamespace(agent=lambda: state, args=SimpleNamespace(source="fixture", index_build="0.5.5"))
+            delivery = Delivery(service, dry_run=True)
+            kind = "payment_failure_spike"
+            event = state.event(kind, "warning", "investigate", {"planted": True}, ["2026-01-15", "bank", "payments"])
+            delivery.update([event], {kind})
+            delivery.update([event], {kind})
+            delivery.update([], set())
+            outbox = state.work / "webhook-outbox.jsonl"
+            self.assertEqual(len(outbox.read_text().splitlines()), 1)
+            delivery.update([], {kind})
+            delivery.update([], {kind})
+            trip, resolved = map(json.loads, outbox.read_text().splitlines())
+            self.assertEqual((trip["type"], resolved["type"]), ("summary_anomaly", "resolved"))
+            self.assertEqual(trip["dedup_key"], resolved["dedup_key"])
+            self.assertTrue(resolved["planted"])
+            self.assertEqual([row["kind"] for row in state.recent("AGENT_EVENTS")], [kind, "resolved"])
 
 
 if __name__ == "__main__":

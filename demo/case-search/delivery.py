@@ -13,8 +13,8 @@ REPO = "https://github.com/alex-baker-cdm/indextables_spark"
 TYPES = {
     "payment_failure_spike": ("summary_anomaly", "Daily payment failure spike", {"failure_rate": 0.01, "baseline_multiplier": 3}),
     "search_parity_mismatch": ("route_parity_mismatch", "Date-filtered IndexTables results differ from Parquet", {"allowed_difference": 0}),
-    "query_latency_regression": ("latency_regression", "Probe latency exceeds its rolling p95", {"multiplier": 1.5, "margin_ms": 100, "minimum_samples": 5}),
-    "query_error_rate": ("query_errors", "One or more queries failed", {"allowed_errors": 0}),
+    "query_latency_regression": ("latency_regression", "Probe latency exceeds its rolling p95", {"multiplier": 1.5, "margin_ms": 100, "minimum_samples": 5, "consecutive_probes": 2}),
+    "query_error_rate": ("query_errors", "Probe errors repeated", {"minimum_errors": 2, "prior_telemetry_window": 20}),
     "payment_reconciliation_mismatch": ("reconciliation_mismatch", "Summary and index payment counts differ", {"allowed_difference": 0}),
 }
 
@@ -89,5 +89,7 @@ class Delivery:
         for ident in active.keys() - current.keys():
             event = active[ident]["event"]
             if event["kind"] in evaluated and self.send(self.payload(event, resolved=True)):
+                self.state.event("resolved", "info", "none", {"original": ident, "kind": event["kind"]},
+                                 [ident, active[ident]["sent_at"]])
                 del active[ident]
         self.state.write_snapshot(filename, active)

@@ -14,13 +14,13 @@
   a{color:#1d4ed8} li{margin-bottom:.5rem}
 </style>
 <header><p class="muted">Synthetic payment events · Capital One demo</p>
-<h1>Devin watches the payment platform</h1>
+<h1>C1 demo prep</h1>
 <p id="status" aria-live="polite">Connecting to the watcher…</p></header>
 <main>
 <section><h2>Latest daily payment summary</h2><div id="summary"></div></section>
 <section><h2>Search parity and reconciliation</h2><div id="parity"></div></section>
 <section class="wide"><h2>Probe p95 over time</h2><div id="telemetry"></div></section>
-<section><h2>Watcher events and Devin decisions</h2><ol id="timeline"></ol></section>
+<section><h2>Platform events and Devin decisions</h2><ol id="timeline"></ol></section>
 <section><h2>Measured optimization history</h2><div id="rounds"></div></section>
 </main>
 <script>
@@ -77,6 +77,9 @@ function render(data) {
   const day = payments.at(-1)?.[0];
   table('summary', ['Day', 'Product', 'Payments', 'Failed', 'Rate'], payments.filter(row => row[0] === day)
     .map(row => [row[0], row[1], format.format(row[3]), format.format(row[4]), (100 * row[5]).toFixed(2) + '%']));
+  for (const row of el('summary').querySelectorAll('tbody tr')) {
+    if (w?.planted_release?.day === row.cells[0].textContent && row.cells[1].textContent === 'bank') row.className = 'warning';
+  }
   if (w?.planted_release) add(el('summary'), 'p', 'Planted incident: bank routing release · ' + w.planted_release.day, 'warning');
   table('parity', ['Index route', 'Index / Parquet', 'Status'], (w?.parity ?? [])
     .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
