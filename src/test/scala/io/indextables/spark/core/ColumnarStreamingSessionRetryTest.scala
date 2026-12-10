@@ -1,0 +1,75 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.indextables.spark.core
+
+import org.scalatest.funsuite.AnyFunSuite
+
+class ColumnarStreamingSessionRetryTest extends AnyFunSuite {
+  private val droppedConnection =
+    "Failed to start streaming retrieval: Warmup failed: dispatch failure: other: client error (SendRequest): " +
+      "connection closed before message completed (DispatchFailure(DispatchFailure { source: ConnectorError { " +
+      "kind: Other(Some(TransientError)), source: hyper_util::client::legacy::Error(SendRequest, " +
+      "hyper::Error(IncompleteMessage)), connection: Unknown } }))"
+
+  test("retries a dropped S3 connection before the streaming session starts") {
+    var calls   = 0
+    val session = new Object
+    val result = ColumnarPartitionReader.startStreamingSession("test.split", Map.empty) {
+      calls += 1
+      if (calls == 1) throw new RuntimeException(droppedConnection)
+      session
+    }
+    assert(result eq session)
+    assert(calls == 2)
+  }
+
+  test("stops retrying after the configured attempt limit") {
+    var calls = 0
+    val error = new RuntimeException(droppedConnection)
+    val thrown = intercept[RuntimeException] {
+      ColumnarPartitionReader.startStreamingSession(
+        "test.split",
+        Map("spark.indextables.read.streamingStart.maxAttempts" -> "2")
+      ) {
+        calls += 1
+        throw error
+      }
+    }
+    assert(thrown eq error)
+    assert(calls == 2)
+  }
+
+  test("does not retry credentials or other dispatch failures") {
+    Seq(
+      "Failed to start streaming retrieval: Warmup failed: ExpiredToken",
+      droppedConnection.replace("TransientError", "Unknown"),
+      "Failed to start streaming retrieval: Warmup failed: dispatch failure: DNS error"
+    ).foreach { message =>
+      var calls = 0
+      val error = new RuntimeException(message)
+      val thrown = intercept[RuntimeException] {
+        ColumnarPartitionReader.startStreamingSession("test.split", Map.empty) {
+          calls += 1
+          throw error
+        }
+      }
+      assert(thrown eq error)
+      assert(calls == 1)
+    }
+  }
+}

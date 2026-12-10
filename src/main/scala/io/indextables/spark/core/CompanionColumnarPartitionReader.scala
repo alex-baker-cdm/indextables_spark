@@ -18,8 +18,10 @@
 package io.indextables.spark.core
 
 import java.io.IOException
+import java.util.Locale
 
 import scala.jdk.CollectionConverters._
+import scala.util.Try
 
 import org.apache.spark.sql.connector.metric.CustomTaskMetric
 import org.apache.spark.sql.connector.read.PartitionReader
@@ -47,6 +49,45 @@ import io.indextables.spark.sync.DistributedSourceScanner
 import io.indextables.spark.transaction.AddAction
 import io.indextables.tantivy4java.split.SplitSearcher
 import org.slf4j.LoggerFactory
+
+object ColumnarPartitionReader {
+  private val logger         = LoggerFactory.getLogger(classOf[ColumnarPartitionReader])
+  private val maxAttemptsKey = "spark.indextables.read.streamingStart.maxAttempts"
+  private val lowerKey       = maxAttemptsKey.toLowerCase(Locale.ROOT)
+
+  private def isDroppedConnection(error: RuntimeException): Boolean =
+    Option(error.getMessage).exists { message =>
+      message.startsWith("Failed to start streaming retrieval: Warmup failed: dispatch failure:") &&
+      message.contains("connection closed before message completed") &&
+      message.contains("Other(Some(TransientError))") &&
+      message.contains("hyper::Error(IncompleteMessage)")
+    }
+
+  private[core] def startStreamingSession[T](splitPath: String, config: Map[String, String])(start: => T): T = {
+    val maxAttempts = config
+      .get(lowerKey)
+      .orElse(config.get(maxAttemptsKey))
+      .flatMap(value => Try(value.toInt).toOption)
+      .filter(attempts => attempts >= 1 && attempts <= 10)
+      .getOrElse(3)
+
+    var attempt = 1
+    while (attempt < maxAttempts) {
+      try return start
+      catch {
+        case error: RuntimeException if isDroppedConnection(error) =>
+          val backoffMs = 50L * attempt
+          attempt += 1
+          logger.warn(
+            s"Dropped S3 connection during streaming warmup for $splitPath; retrying session start " +
+              s"(attempt $attempt/$maxAttempts) after ${backoffMs}ms"
+          )
+          Thread.sleep(backoffMs)
+      }
+    }
+    start
+  }
+}
 
 /**
  * Columnar partition reader for all split types using Arrow FFI streaming.
@@ -180,10 +221,12 @@ class ColumnarPartitionReader(
       val safeTypeHints = if (typeHints != null) typeHints else Array.empty[String]
 
       val sessionStartT0 = System.nanoTime()
-      streamingSession = if (typeHints != null || maxDocs > 0) {
-        searcher.startStreamingRetrieval(queryAstJson, dataFieldNames, safeTypeHints, maxDocs)
-      } else {
-        searcher.startStreamingRetrieval(queryAstJson, dataFieldNames: _*)
+      streamingSession = ColumnarPartitionReader.startStreamingSession(addAction.path, config) {
+        if (typeHints != null || maxDocs > 0) {
+          searcher.startStreamingRetrieval(queryAstJson, dataFieldNames, safeTypeHints, maxDocs)
+        } else {
+          searcher.startStreamingRetrieval(queryAstJson, dataFieldNames: _*)
+        }
       }
       pipelineMetrics.streamingSessionStartNs = System.nanoTime() - sessionStartT0
 
