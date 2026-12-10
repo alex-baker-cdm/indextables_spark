@@ -19,10 +19,10 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 
 ### Likely questions
 
-- **Is the incident real?** No. The payment events are synthetic; the IndexTables bug is real. [Incident runbook](https://github.com/alex-baker-cdm/indextables_spark/blob/6aa875dcaa1d5cc383ef3bda2b32b0eec9106db8/demo/case-search/runbooks/summary_anomaly.md)
+- **Is the incident real?** No. The payment events are synthetic; the IndexTables bug is real. [Incident runbook](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/runbooks/summary_anomaly.md)
 - **How was the bug found?** The watch loop compared the index results with raw Parquet and reported the mismatch. [Bug fix](https://github.com/alex-baker-cdm/indextables_spark/pull/3)
 - **Why didn’t pruning make it faster?** Skipping index files didn’t remove the repeated transaction-log listings. [Listing reuse](https://github.com/alex-baker-cdm/indextables_spark/pull/7)
-- **Does IndexTables beat a scan?** Not at median latency on this EMR data and cluster, at any measured size. [Benchmark](https://github.com/alex-baker-cdm/indextables_spark/commit/69d79b24620ecb0be56424a41c758318c5f8574b)
+- **Does IndexTables beat a scan?** Yes on realistic text in the cold rerun: for the rare phrase, **55 MB vs 22.6 GB** read, **3 s vs 122 s** of executor CPU and **10.7 vs 17.4 s** wall time. It still lost on the HYBRID count checksum and on the original narrow fixture (~16 bytes per row, four distinct messages), where Spark could use dictionaries. [Benchmark](https://github.com/alex-baker-cdm/indextables_spark/pull/8)
 - **What if the live investigation stalls?** Select **Show rehearsals** to reveal the hidden rehearsal, or open the [confirmed routing lead](https://devin-gtm.devinenterprise.com/sessions/3dda91f4c24340f6aa596ef42fee2ede).
 - **What if the dashboard is down?** With AWS sign-in and the Session Manager plugin, run `aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'`, then open [the EC2 dashboard](http://127.0.0.1:18711). Tested from the demo machine only.
 
