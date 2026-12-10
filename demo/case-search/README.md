@@ -75,6 +75,14 @@ The private dashboard is served with `python case_search.py serve --port 8700`; 
 
 ## Benchmark and rounds
 
+The meeting dashboard runs on EC2 as `capone-demo-dashboard.service`, bound to loopback only. From a laptop with the AWS CLI, the Session Manager plugin, and AWS sign-in authorized for this instance, keep this tunnel open:
+
+```sh
+aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'
+```
+
+Open [http://127.0.0.1:18711](http://127.0.0.1:18711). No Devin session or public inbound port is needed.
+
 ```sh
 python case_search.py bench --iterations 9 --output .local/benchmark.json
 python case_search.py round optimized.yaml --iterations 9 --history .local/history --output .local/round.json
