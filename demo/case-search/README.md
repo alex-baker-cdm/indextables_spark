@@ -105,7 +105,45 @@ done
 
 Use the cluster instance profile (or provisioned AWS credentials) and EMR's S3A dependencies. For local mode, set `CASE_SEARCH_SPARK_EXTRA_JARS` as above and pass `--jar indextables.jar`; the default master is `local[4]`. The existing 2M fixture can be reused by omitting `--prepare`.
 
-### Run as an EMR step
+### Run the wide-event experiment on EMR
+
+For the separate wide-event fixture, stage the following under a fresh S3 prefix
+accessible to the cluster's instance profile. Do not overwrite the narrow
+benchmark fixture.
+
+```bash
+tar -czf case-search.tar.gz demo/case-search/{wide_payment_events,engines,case_search,scale_benchmark,build_emr_wide,benchmark_emr_wide,wide_event_metrics}.py \
+    demo/case-search/WideMetrics.java demo/support-search/sources.py
+aws s3 cp case-search.tar.gz "$base/artifacts/case-search.tar.gz"
+aws s3 cp demo/case-search/run-emr-wide.sh "$base/artifacts/run-emr-wide.sh"
+aws s3 cp indextables.jar "$base/artifacts/indextables.jar"
+```
+
+On the EMR primary, run `bash run-emr-wide.sh "$base" generate 55000000 400`
+and inspect `55000000/manifest.json` for the actual compressed size. Run
+`build 55000000 HYBRID` and `build 55000000 DISABLED` using the same runner
+and base. The benchmark stages take
+`benchmark 55000000 <HYBRID|DISABLED> <explicit|default> warm`, or
+`benchmark 55000000 <mode> <cache> cold rare_error common_scoped row payment_id sum`.
+Run them on four executor nodes. The explicit path assumes `/mnt/tmp` is
+writable and on instance storage, as on the NVMe EMR nodes used here.
+Compile and stage the metrics helper using a JDK 9+ before running the benchmark:
+
+```bash
+mkdir -p classes
+javac --release 8 -cp "indextables.jar:$SPARK_HOME/jars/*" -d classes demo/case-search/WideMetrics.java
+jar cf wide-metrics.jar -C classes .
+aws s3 cp wide-metrics.jar "$base/artifacts/wide-metrics.jar"
+```
+
+Cold uses one fresh Spark application per query and reports a single sample.
+Warm runs explicitly prewarm term dictionaries, postings, and fast fields.
+Native object-storage bytes and Hadoop S3A bytes are instrumented counters;
+they do not count local cache reads or uninstrumented storage paths. Spark
+executor CPU comes from successful task metrics. Setup, prewarming, and
+metric snapshots are excluded from per-query timing and task CPU.
+
+### Run the original scale benchmark as an EMR step
 
 Use EMR 7.6.0 (Spark 3.5.3) on x86-64. From the repository root, stage the harness at a fresh private prefix in the cluster's region. The cluster instance profile needs read/write access to that prefix; don't copy access keys to the cluster. The primary node needs network access to the Python package index.
 
