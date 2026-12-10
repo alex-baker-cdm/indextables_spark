@@ -34,8 +34,11 @@ import org.apache.hadoop.conf.Configuration
  */
 object ConfigNormalization {
 
-  /** Returns the key unchanged. Kept for call-site compatibility. */
-  def normalizeKey(key: String): String = key
+  private[spark] val StreamingStartMaxAttempts = "spark.indextables.read.streamingStart.maxAttempts"
+
+  /** Canonicalizes known case-insensitive keys without changing other config keys. */
+  def normalizeKey(key: String): String =
+    if (StreamingStartMaxAttempts.equalsIgnoreCase(key)) StreamingStartMaxAttempts else key
 
   /** Checks if a configuration key is a IndexTables4Spark-related key. */
   def isTantivyKey(key: String): Boolean =

@@ -233,6 +233,12 @@ spark.indextables.cache.coalesceMaxGap: "512K" (default: 512KB, max gap between 
 spark.indextables.read.defaultLimit: 250 (default: 250, max docs per partition when no LIMIT pushed down)
 ```
 
+## Streaming Read Startup
+
+`spark.indextables.read.streamingStart.maxAttempts` defaults to `3` and accepts `1`–`10`, including the initial attempt.
+Set it to `1` to disable retries. Retries apply only to dropped S3 connections and S3 connect timeouts during native query warmup, before any
+rows have been returned; failures while fetching later batches are not retried by the reader.
+
 ## Splits Per Task
 
 Auto-selection: 1 split/task for small tables, batched for larger tables:
