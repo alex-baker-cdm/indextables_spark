@@ -106,6 +106,7 @@ From round 2 onward, FTS remains a measured comparator, even if it is fastest, b
 | --- | --- |
 | `scoped-timeout-search.yaml` | Pushes date/product filters into the IndexTables SQL for the same scoped workload measured in both variants. Baseline filters the collected rows in Python. |
 | `parquet-fastfields.yaml` | Uses a separately built Parquet-only fast-field companion. An operator runs `build-index --mode text` with a full router config set to `fastfields: parquet_only` before the round; the round never builds an index. |
+| `disabled-fastfields.yaml` | Uses a separate native fast-field companion. On staging, run `CASE_SEARCH_ENV=staging python case_search.py --config <full-router.yaml> build-index --mode text` with `fastfields: disabled`. This builds `companion-text-disabled` with `FASTFIELDS MODE DISABLED`; the default remains HYBRID. |
 | `prewarm-index.yaml` | Prewarms the existing companion; benchmark excludes prewarm time and measures steady-state requests. |
 | `snowflake-result-cache.yaml` | Allows Snowflake to reuse unchanged summary results in its own session. Run against Snowflake, not `--local`; it does not change warehouse settings or shared tables. |
 

@@ -59,6 +59,22 @@ class CaseSearchTest(unittest.TestCase):
             self.assertEqual(config(BASE / "router.yaml", path)["text"], "optimized")
             self.assertEqual(config(BASE / "router.yaml")["text"], "indextables")
 
+    def test_disabled_fastfields_build_is_opt_in_and_uses_separate_companion(self):
+        router = BASE / "router.yaml"
+        settings = config(router, BASE / "candidates/disabled-fastfields.yaml")
+        self.assertEqual(config(router)["fastfields"], "hybrid")
+        self.assertEqual(settings["fastfields"], "disabled")
+        engine = SparkEngine.__new__(SparkEngine)
+        engine.uri = "s3://example/staging/payment-events/v1"
+        engine.spark = Mock()
+        engine.spark.sql.return_value.collect.return_value = []
+        engine.build("text", fastfields=settings["fastfields"])
+        sql = engine.spark.sql.call_args.args[0]
+        self.assertIn("FASTFIELDS MODE DISABLED", sql)
+        self.assertIn(f"AT LOCATION '{engine.uri}/companion-text-disabled'", sql)
+        self.assertEqual(engine.path("text"), f"{engine.uri}/companion-text")
+        self.assertEqual(engine.path("text", "parquet_only"), f"{engine.uri}/companion-text-parquet-only")
+
     def test_p95_is_nearest_rank(self):
         self.assertEqual(p95(list(range(1, 101))), 95)
 
@@ -175,7 +191,7 @@ class CaseSearchTest(unittest.TestCase):
     def test_round_two_candidates_load(self):
         router = BASE / "router.yaml"
         candidates = list((BASE / "candidates").glob("*.yaml"))
-        self.assertEqual(len(candidates), 4)
+        self.assertEqual(len(candidates), 5)
         for path in candidates:
             with self.subTest(path=path.name):
                 candidate = config(router, path)

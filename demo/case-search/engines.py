@@ -320,7 +320,7 @@ class SparkEngine:
         self.spark.sparkContext.setLogLevel("ERROR")
 
     def path(self, mode, fastfields="hybrid", source=None):
-        suffix = "" if fastfields == "hybrid" else "-parquet-only"
+        suffix = {"hybrid": "", "parquet_only": "-parquet-only", "disabled": "-disabled"}[fastfields]
         return f"{source or self.uri}/companion-{mode}{suffix}"
 
     def build(self, mode, fastfields="hybrid", target_input_size="2G", source=None):

@@ -46,8 +46,8 @@ def config(path, candidate=None):
     for name in ("scope_timeout_search", "snowflake_result_cache"):
         if type(settings[name]) is not bool:
             raise ValueError(f"{name} must be boolean.")
-    if settings["fastfields"] not in ("hybrid", "parquet_only"):
-        raise ValueError("fastfields must be hybrid or parquet_only.")
+    if settings["fastfields"] not in ("hybrid", "parquet_only", "disabled"):
+        raise ValueError("fastfields must be hybrid, parquet_only, or disabled.")
     for rate in [settings["queries_per_day"], *(settings["hourly_usd"][name] for name in (*TEXT_ROUTES, "structured"))]:
         if not isinstance(rate, (int, float)) or not math.isfinite(rate) or rate < 0:
             raise ValueError("Cost settings must be finite and nonnegative.")
