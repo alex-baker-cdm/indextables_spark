@@ -49,7 +49,7 @@ class CaseSearchTest(unittest.TestCase):
     def test_round_two_candidates_load(self):
         router = BASE / "router.yaml"
         candidates = list((BASE / "candidates").glob("*.yaml"))
-        self.assertEqual(len(candidates), 5)
+        self.assertEqual(len(candidates), 4)
         for path in candidates:
             with self.subTest(path=path.name):
                 candidate = config(router, path)

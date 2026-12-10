@@ -94,7 +94,6 @@ From round 2 onward, FTS remains a measured comparator, even if it is fastest, b
 
 | Candidate | Tests |
 | --- | --- |
-| `reuse-index-plan.yaml` | Reuses the analysed DataFrame in the existing Spark session across identical requests, without caching output rows. Scope plan lifetime to one service instance. |
 | `scoped-timeout-search.yaml` | Pushes date/product filters into the IndexTables SQL for the same scoped workload measured in both variants. Baseline filters the collected rows in Python. |
 | `parquet-fastfields.yaml` | Uses a separately built Parquet-only fast-field companion. An operator runs `build-index --mode text` with a full router config set to `fastfields: parquet_only` before the round; the round never builds an index. |
 | `prewarm-index.yaml` | Prewarms the existing companion; benchmark excludes prewarm time and measures steady-state requests. |

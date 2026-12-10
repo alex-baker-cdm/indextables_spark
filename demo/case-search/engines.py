@@ -231,7 +231,6 @@ class SparkEngine:
 
         self.uri = uri
         self.prewarmed = set()
-        self.query_plans = {}
         if master.startswith("local"):
             os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
         session = credentials()
@@ -297,17 +296,12 @@ class SparkEngine:
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
     def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
-              reuse=False, fastfields="hybrid", push_scope=True, source=None):
+              fastfields="hybrid", push_scope=True, source=None):
         target = self.path(mode, fastfields, source)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
             self.prewarmed.add(target)
-        key = (target, phrase, details, day, product, push_scope)
-        frame = self.query_plans.get(key) if reuse else None
-        if frame is None:
-            frame = self.search_frame(target, phrase, details, day, product, push_scope)
-            if reuse:
-                self.query_plans[key] = frame
+        frame = self.search_frame(target, phrase, details, day, product, push_scope)
         rows = frame.collect()
         if not push_scope:
             return [(row.event_id,) for row in rows if row.product == product and row.event_day == day]
