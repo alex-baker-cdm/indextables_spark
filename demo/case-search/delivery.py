@@ -37,6 +37,8 @@ class Delivery:
         measurements = json.loads(event["detail"])
         evidence = []
         if event_type == "route_parity_mismatch":
+            title = (f"{measurements['route']}: {measurements['index_rows']} vs "
+                     f"{measurements['raw_rows']} matching event IDs (IndexTables vs raw Parquet)")
             evidence.append({"label": "IndexTables timestamp-range fix", "url": f"{REPO}/pull/3"})
         if event_type == "summary_anomaly" and measurements.get("day") == "2026-01-14":
             evidence.append({"label": "January 14 investigation and replay", "url": f"{REPO}/pull/2"})

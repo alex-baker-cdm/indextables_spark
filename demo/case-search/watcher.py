@@ -66,7 +66,7 @@ def tick(service, detect, p95, live_source):
         detail = {"route": label, "selected": selected, "parity": passed,
                   "index_rows": len(ids) if ids is not None else None,
                   "raw_rows": len(raw) if raw is not None else None,
-                  "query": "processor timeout / 2026-01-14 / card", "index_build": service.args.index_build}
+                  "query": "processor timeout · 2026-01-14 · card", "index_build": service.args.index_build}
         parity.append(detail)
         if raw is not None and ids is not None and not passed:
             raise_event("search_parity_mismatch", "critical" if selected else "warning", "open_bug",
