@@ -4,13 +4,12 @@ import json
 import math
 import os
 import random
-import re
 import shutil
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -440,8 +439,13 @@ def batch_search_requests(path):
         phrase, day, product = (request.get(key) for key in ("phrase", "day", "product"))
         if phrase not in SEARCH_PHRASES:
             raise ValueError(f"Search batch item {index} has an unsupported phrase.")
-        if day is not None and (not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)):
-            raise ValueError(f"Search batch item {index} must use YYYY-MM-DD for the event day.")
+        if day is not None:
+            try:
+                canonical_day = date.fromisoformat(day).isoformat()
+            except (TypeError, ValueError):
+                canonical_day = None
+            if day != canonical_day:
+                raise ValueError(f"Search batch item {index} must use a valid YYYY-MM-DD event day.")
         if product is not None and product not in SEARCH_PRODUCTS:
             raise ValueError(f"Search batch item {index} has an unknown product.")
         parsed.append((phrase, day, product))

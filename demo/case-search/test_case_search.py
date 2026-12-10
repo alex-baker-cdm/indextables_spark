@@ -99,6 +99,23 @@ class CaseSearchTest(unittest.TestCase):
         self.assertIn("Search batch item 2 has an unsupported phrase.", error.getvalue())
         spark.assert_not_called()
 
+    @patch("case_search.SparkEngine")
+    def test_search_batch_rejects_impossible_date_before_starting_spark(self, spark):
+        spark.return_value.count_matches.return_value = 0
+        spark.return_value.query.return_value = []
+        with tempfile.TemporaryDirectory() as tmp:
+            batch = Path(tmp) / "requests.json"
+            batch.write_text(json.dumps([{"phrase": "retry queue"},
+                                         {"phrase": "gateway upgrade", "day": "2026-02-30"}]))
+            argv = ["case_search.py", "--work", tmp, "--local", "search-events", "--batch", str(batch)]
+            error = StringIO()
+            with patch.object(sys, "argv", argv), redirect_stdout(StringIO()), redirect_stderr(error):
+                with self.assertRaises(SystemExit) as exc:
+                    main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("Search batch item 2 must use a valid YYYY-MM-DD event day.", error.getvalue())
+        spark.assert_not_called()
+
     def test_router_candidate_does_not_change_base(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "candidate.yaml"
