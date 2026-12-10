@@ -65,8 +65,9 @@ function charts(rows) {
     const group = rows.filter(row => row.query_type === type);
     if (!group.length) continue;
     const good = group.filter(row => row.status === 'ok');
-    const values = good.map((_, i) => {
-      const sample = good.slice(Math.max(0, i - 19), i + 1).map(r => r.latency_ms).sort((a,b) => a-b);
+    const values = good.map((row, i) => {
+      const sample = good.slice(0, i + 1).filter(r => r.config_hash === row.config_hash)
+        .slice(-20).map(r => r.latency_ms).sort((a,b) => a-b);
       return sample[Math.ceil(.95 * sample.length) - 1];
     });
     add(target, 'p', group.at(-1).route + ' · rolling p95: ' + (values.length ? Math.round(values.at(-1)) + ' ms' : 'unavailable') +
@@ -157,14 +158,22 @@ function render(data) {
   }
   const nested = new Set(events.filter(row => findings.some(f => f.event_id === row.id)
     || data.decisions.some(d => d.event_id === row.id && d.action === 'dispatch')).map(row => row.id));
-  [...events, ...data.decisions.filter(row => !nested.has(row.event_id))].sort((a,b) => b.ts.localeCompare(a.ts)).forEach(row => {
-    const text = row.kind === 'resolved' ? 'Resolved: ' + (details.get(row.id).kind ?? 'event').replaceAll('_', ' ')
+  const threadTime = row => nested.has(row.id)
+    ? [row.ts, ...data.decisions.filter(d => d.event_id === row.id).map(d => d.ts),
+       ...findings.filter(f => f.event_id === row.id).map(f => f.ts)].sort().at(-1) : row.ts;
+  [...events, ...data.decisions.filter(row => !nested.has(row.event_id))].sort((a,b) => threadTime(b).localeCompare(threadTime(a))).forEach(row => {
+    const text = row.kind === 'optimization_enabled' ? details.get(row.id).title
+      : row.kind === 'resolved' ? 'Resolved: ' + (details.get(row.id).kind ?? 'event').replaceAll('_', ' ')
       : row.kind ? row.kind.replaceAll('_', ' ') + ' · ' + row.action.replaceAll('_', ' ') : row.action + ': ' + row.reason;
     const item = add(timeline, 'li', text);
     const timestamp = add(item, 'time', ' · ' + new Date(row.ts).toLocaleString(), 'muted');
     timestamp.dateTime = row.ts;
     if (row.kind) {
       const d = details.get(row.id);
+      if (row.kind === 'optimization_enabled') {
+        add(item, 'span', ' · Switched ' + new Date(d.switched_at).toLocaleString() + ' · demo ' + d.demo_commit + ' with PR #5 ' + d.plan_reuse_source + ' · ');
+        evidence(item, [['PR #5', d.link]]);
+      }
       if (d.corrects_event_id) add(item, 'p', 'Correction ' + (d.webhook_event_id ?? row.id) + ' supersedes ' + d.corrects_event_id);
       if (row.kind === 'search_parity_mismatch') {
         add(item, 'p', d.route + ': ' + d.index_rows + ' vs ' + d.raw_rows + ' matching event IDs (IndexTables vs raw Parquet)', 'warning');
