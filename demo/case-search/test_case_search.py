@@ -59,20 +59,20 @@ class CaseSearchTest(unittest.TestCase):
             self.assertEqual(config(BASE / "router.yaml", path)["text"], "optimized")
             self.assertEqual(config(BASE / "router.yaml")["text"], "indextables")
 
-    def test_disabled_fastfields_build_is_opt_in_and_uses_separate_companion(self):
+    def test_disabled_fastfields_is_default_and_modes_use_separate_companions(self):
         router = BASE / "router.yaml"
-        settings = config(router, BASE / "candidates/disabled-fastfields.yaml")
-        self.assertEqual(config(router)["fastfields"], "hybrid")
-        self.assertEqual(settings["fastfields"], "disabled")
+        self.assertEqual(config(router)["fastfields"], "disabled")
+        self.assertEqual(config(router, BASE / "candidates/hybrid-fastfields.yaml")["fastfields"], "hybrid")
         engine = SparkEngine.__new__(SparkEngine)
         engine.uri = "s3://example/staging/payment-events/v1"
         engine.spark = Mock()
         engine.spark.sql.return_value.collect.return_value = []
-        engine.build("text", fastfields=settings["fastfields"])
+        engine.build("text")
         sql = engine.spark.sql.call_args.args[0]
         self.assertIn("FASTFIELDS MODE DISABLED", sql)
         self.assertIn(f"AT LOCATION '{engine.uri}/companion-text-disabled'", sql)
-        self.assertEqual(engine.path("text"), f"{engine.uri}/companion-text")
+        self.assertEqual(engine.path("text"), f"{engine.uri}/companion-text-disabled")
+        self.assertEqual(engine.path("text", "hybrid"), f"{engine.uri}/companion-text")
         self.assertEqual(engine.path("text", "parquet_only"), f"{engine.uri}/companion-text-parquet-only")
 
     def test_p95_is_nearest_rank(self):

@@ -77,14 +77,14 @@ def main():
         if args.prepare:
             seed(args.source, args.rows, engine, 200)
             started = perf_counter()
-            build = {"jobs": engine.build("text", target_input_size="64M"),
+            build = {"jobs": engine.build("text", fastfields="hybrid", target_input_size="64M"),
                      "wall_ms": round(1000 * (perf_counter() - started), 3)}
             print(json.dumps({"build": build}), flush=True)
         fixture = manifest(args.source)
         if fixture["rows"] != args.rows or fixture["timeout_ms"] != 200:
             raise ValueError("Expected the requested fixture size and the baseline timeout.")
         engine.spark.read.parquet(f"s3a://{args.source[5:]}/data").createOrReplaceTempView("raw_events")
-        engine.register_index(engine.path("text"))
+        engine.register_index(engine.path("text", "hybrid"))
         latency = {}
         for name in QUERIES:
             expected = request(engine, name, False)[1]

@@ -319,11 +319,11 @@ class SparkEngine:
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 
-    def path(self, mode, fastfields="hybrid", source=None):
+    def path(self, mode, fastfields="disabled", source=None):
         suffix = {"hybrid": "", "parquet_only": "-parquet-only", "disabled": "-disabled"}[fastfields]
         return f"{source or self.uri}/companion-{mode}{suffix}"
 
-    def build(self, mode, fastfields="hybrid", target_input_size="2G", source=None):
+    def build(self, mode, fastfields="disabled", target_input_size="2G", source=None):
         if mode not in {"string", "text"}:
             raise ValueError("Invalid description indexing mode.")
         source = source or self.uri
@@ -354,7 +354,7 @@ class SparkEngine:
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
     def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
-              fastfields="hybrid", push_scope=True, source=None):
+              fastfields="disabled", push_scope=True, source=None):
         target = self.path(mode, fastfields, source)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
@@ -383,7 +383,7 @@ class SparkEngine:
     def payment_counts(self, mode, fastfields, release):
         sources = [self.path(mode, fastfields)]
         if release:
-            sources.append(self.path("text", "hybrid", release["source"]))
+            sources.append(self.path("text", source=release["source"]))
         output = {}
         for source in sources:
             self.register_index(source)
@@ -417,7 +417,7 @@ class SparkEngine:
             f"""SELECT {columns} FROM events_index WHERE message indexquery '"{phrase}"'{filters} ORDER BY event_id{suffix}"""
         )
 
-    def count_matches(self, mode, phrase, day=None, product=None, fastfields="hybrid", source=None):
+    def count_matches(self, mode, phrase, day=None, product=None, fastfields="disabled", source=None):
         return self.search_frame(self.path(mode, fastfields, source), phrase, day=day, product=product).count()
 
     def close(self):
