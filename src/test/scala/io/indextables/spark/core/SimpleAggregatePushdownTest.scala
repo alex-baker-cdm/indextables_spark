@@ -27,7 +27,10 @@ import io.indextables.spark.TestBase
  * without GROUP BY clauses.
  */
 class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.testutils.NativeLibraryTestGuard {
-  for (layout <- Seq("regular", "HYBRID", "DISABLED"); arrow <- Seq(true, false)) {
+  for {
+    layout <- Seq("regular", "HYBRID", "DISABLED")
+    arrow  <- Seq(true, false)
+  }
     test(s"filtered counts and metrics should match Parquet ($layout, Arrow=$arrow)") {
       assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
 
@@ -36,17 +39,20 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
           val data = createTestData().withColumn("payment_id", col("score").cast("long")).coalesce(1)
           data.write.mode(SaveMode.Overwrite).parquet(source)
           if (layout == "regular")
-            data.write.format(INDEXTABLES_FORMAT)
+            data.write
+              .format(INDEXTABLES_FORMAT)
               .option("spark.indextables.indexing.fastfields", "score,rating,payment_id")
               .mode(SaveMode.Overwrite)
               .save(index)
           else
-            spark.sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")
+            spark
+              .sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")
               .collect()
 
           val raw = spark.read.parquet(source)
           for (splitsPerTask <- Seq("1", "2")) {
-            val indexed = spark.read.format(INDEXTABLES_FORMAT)
+            val indexed = spark.read
+              .format(INDEXTABLES_FORMAT)
               .option("spark.indextables.read.mode", "complete")
               .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
               .option("spark.indextables.read.aggregate.splitsPerTask", splitsPerTask)
@@ -81,13 +87,14 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
               val countOnly = indexed.where("payment_id = 11").selectExpr("COUNT(*)")
               countOnly.collect().toSeq shouldBe Seq(Row(0L))
               countIsNull(countOnly) shouldBe false
-              checksum(indexed, "score < 0").collect().toSeq shouldBe checksum(raw, "score < 0").collect().toSeq
+              val pruned = checksum(indexed, "score < 0")
+              pruned.collect().toSeq shouldBe checksum(raw, "score < 0").collect().toSeq
+              countIsNull(pruned) shouldBe false
             }
           }
         }
       }
     }
-  }
 
   private def createTestData(): DataFrame = {
     import org.apache.spark.sql.types._

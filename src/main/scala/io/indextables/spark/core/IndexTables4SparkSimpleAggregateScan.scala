@@ -17,8 +17,10 @@
 
 package io.indextables.spark.core
 
-import org.apache.spark.sql.connector.expressions.aggregate.Aggregation
-import org.apache.spark.sql.connector.read.{Batch, InputPartition, Scan}
+import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.connector.expressions.aggregate.{Aggregation, Count, CountStar}
+import org.apache.spark.sql.connector.read.{Batch, InputPartition, PartitionReader, Scan}
+import org.apache.spark.sql.execution.vectorized.OnHeapColumnVector
 import org.apache.spark.sql.sources.Filter
 import org.apache.spark.sql.types.{
   BooleanType,
@@ -34,6 +36,7 @@ import org.apache.spark.sql.types.{
   TimestampType
 }
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
+import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarBatch}
 import org.apache.spark.sql.SparkSession
 
 import io.indextables.spark.filters.MixedBooleanFilter
@@ -221,6 +224,8 @@ class IndexTables4SparkSimpleAggregateBatch(
       .splitFilters(pushedFilters, transactionLog.getPartitionColumns())
     val filteredSplits = transactionLog.listFilesWithAllFilters(partFilters, dataFilters)
     logger.debug(s"SIMPLE AGGREGATE BATCH: ${filteredSplits.length} splits after native filtering")
+    if (filteredSplits.isEmpty && SimpleAggregateEmptyResult.countStarIndex(aggregation) >= 0)
+      return Array(EmptySimpleAggregatePartition)
 
     // Calculate optimal splitsPerTask now that we know the split count
     val splitsPerTask = SplitsPerTaskCalculator.calculate(
@@ -304,6 +309,38 @@ class IndexTables4SparkSimpleAggregateBatch(
 
 }
 
+private case object EmptySimpleAggregatePartition extends InputPartition
+
+private[core] object SimpleAggregateEmptyResult {
+  def countStarIndex(aggregation: Aggregation): Int =
+    aggregation.aggregateExpressions.indexWhere(_.isInstanceOf[CountStar])
+
+  def countIndex(aggregation: Aggregation): Int = {
+    val star = countStarIndex(aggregation)
+    if (star >= 0) star else aggregation.aggregateExpressions.indexWhere(_.isInstanceOf[Count])
+  }
+
+  // Spark merges a pushed COUNT using SUM, which needs a zero partial rather than no input.
+  private def values(aggregation: Aggregation): Array[Any] =
+    aggregation.aggregateExpressions.map {
+      case _: Count | _: CountStar => 0L
+      case _                       => null
+    }
+
+  def row(aggregation: Aggregation): InternalRow =
+    InternalRow.fromSeq(values(aggregation).toSeq)
+
+  def batch(aggregation: Aggregation, schema: StructType): ColumnarBatch = {
+    val columns: Array[ColumnVector] = schema.fields.zip(values(aggregation)).map {
+      case (field, value) =>
+        val column = new OnHeapColumnVector(1, field.dataType)
+        if (value == null) column.putNull(0) else column.putLong(0, 0L)
+        column
+    }
+    new ColumnarBatch(columns, 1)
+  }
+}
+
 /** Input partition for simple aggregation processing. */
 class IndexTables4SparkSimpleAggregatePartition(
   val split: io.indextables.spark.transaction.AddAction,
@@ -379,6 +416,20 @@ class IndexTables4SparkSimpleAggregateReaderFactory(
   override def createReader(partition: org.apache.spark.sql.connector.read.InputPartition)
     : org.apache.spark.sql.connector.read.PartitionReader[org.apache.spark.sql.catalyst.InternalRow] =
     partition match {
+      case EmptySimpleAggregatePartition =>
+        new PartitionReader[InternalRow] {
+          private val result   = SimpleAggregateEmptyResult.row(aggregation)
+          private var consumed = false
+
+          override def next(): Boolean = {
+            val available = !consumed
+            consumed = true
+            available
+          }
+          override def get(): InternalRow = result
+          override def close(): Unit      = ()
+        }
+
       case multiSplitPartition: IndexTables4SparkMultiSplitSimpleAggregatePartition =>
         logger.debug(s"SIMPLE AGGREGATE READER FACTORY: Creating multi-split reader with ${multiSplitPartition.splits.length} splits")
         logger.debug(s"SIMPLE AGGREGATE READER FACTORY: Aggregations: ${multiSplitPartition.aggregation.aggregateExpressions.map(_.toString).mkString(", ")}")
@@ -402,9 +453,10 @@ class IndexTables4SparkSimpleAggregateReaderFactory(
     }
 
   override def supportColumnarReads(partition: org.apache.spark.sql.connector.read.InputPartition): Boolean = {
-    if (arrowFfiEnabled)
+    val columnar = arrowFfiEnabled && partition != EmptySimpleAggregatePartition
+    if (columnar)
       logger.debug("SIMPLE AGGREGATE READER FACTORY: Columnar reads enabled via Arrow FFI aggregation")
-    arrowFfiEnabled
+    columnar
   }
 
   override def createColumnarReader(
@@ -961,31 +1013,23 @@ class IndexTables4SparkSimpleAggregateReader(
       // For splits with no matches, we should not emit a row to avoid polluting MIN/MAX with zeros
       val hasMatchingDocs = {
         // Find the index of COUNT or COUNT(*) aggregation
-        val countIndex = partition.aggregation.aggregateExpressions.zipWithIndex.collectFirst {
-          case (_: Count, idx)     => idx
-          case (_: CountStar, idx) => idx
-        }
+        val countIndex = SimpleAggregateEmptyResult.countIndex(partition.aggregation)
 
-        countIndex match {
-          case Some(idx) if idx < aggregationResults.length =>
-            // Check if the COUNT result is 0
-            aggregationResults(idx) match {
-              case count: java.lang.Long => count != 0L
-              case count: Long           => count != 0L
-              case _                     => true // If not a Long, assume we have data
-            }
-          case _ =>
-            // No COUNT aggregation present, we can't determine if split is empty
-            // Assume it has data to be safe
-            true
+        if (countIndex >= 0 && countIndex < aggregationResults.length) {
+          aggregationResults(countIndex) match {
+            case count: java.lang.Long => count != 0L
+            case _                     => true
+          }
+        } else {
+          true
         }
       }
 
       if (!hasMatchingDocs) {
-        logger.debug(
-          s"SIMPLE AGGREGATE EXECUTION: No matching documents in split ${partition.split.path}, skipping result row"
-        )
-        Array.empty[InternalRow]
+        if (SimpleAggregateEmptyResult.countStarIndex(partition.aggregation) >= 0)
+          Array(SimpleAggregateEmptyResult.row(partition.aggregation))
+        else
+          Array.empty[InternalRow]
       } else {
         // Create a single row with all aggregation results
         val row = InternalRow.fromSeq(aggregationResults.toSeq)
@@ -1189,6 +1233,7 @@ class IndexTables4SparkMultiSplitSimpleAggregateReader(
             // Detect if values are Long or Double by looking at first non-null result
             val firstValue = results.find(r => !r.isNullAt(idx)).map(_.get(idx, null))
             firstValue match {
+              case None => null
               case Some(_: java.lang.Long) =>
                 val totalSum = results.filter(!_.isNullAt(idx)).map(_.getLong(idx)).sum
                 java.lang.Long.valueOf(totalSum): Any

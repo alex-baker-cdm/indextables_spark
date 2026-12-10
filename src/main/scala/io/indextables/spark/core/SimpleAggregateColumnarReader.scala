@@ -34,6 +34,13 @@ import io.indextables.spark.transaction.EnhancedTransactionLogCache
 import io.indextables.tantivy4java.split.SplitMatchAllQuery
 import org.slf4j.LoggerFactory
 
+private object SimpleAggregateColumnarReader {
+  def hasZeroCount(aggregation: Aggregation, ffiBatches: Array[ColumnarBatch]): Boolean = {
+    val idx = SimpleAggregateEmptyResult.countIndex(aggregation)
+    ffiBatches.lift(idx).exists(batch => batch.numRows() > 0 && batch.column(0).getLong(0) == 0L)
+  }
+}
+
 /**
  * Columnar partition reader for simple (no GROUP BY) aggregations using Arrow FFI.
  *
@@ -125,7 +132,8 @@ class SimpleAggregateColumnarReader(
         // Check for zero-count (empty split)
         if (hasZeroCount(ffiBatches)) {
           logger.debug(s"SimpleAggregateColumnarReader: no matching docs in split ${partition.split.path}")
-          batch = null
+          if (SimpleAggregateEmptyResult.countStarIndex(partition.aggregation) >= 0)
+            batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
           return
         }
 
@@ -236,13 +244,7 @@ class SimpleAggregateColumnarReader(
   }
 
   private def hasZeroCount(ffiBatches: Array[ColumnarBatch]): Boolean =
-    // Find COUNT or COUNT(*) batch and check if value is 0
-    partition.aggregation.aggregateExpressions.zipWithIndex
-      .collectFirst {
-        case (_: Count, idx) if idx < ffiBatches.length     => ffiBatches(idx)
-        case (_: CountStar, idx) if idx < ffiBatches.length => ffiBatches(idx)
-      }
-      .exists(countBatch => countBatch.numRows() > 0 && countBatch.column(0).getLong(0) == 0L)
+    SimpleAggregateColumnarReader.hasZeroCount(partition.aggregation, ffiBatches)
 
   private def createSimpleAggregateReadSchema(): StructType = {
     val fields = partition.aggregation.aggregateExpressions.zipWithIndex.map {
@@ -423,7 +425,8 @@ class MultiSplitSimpleAggregateColumnarReader(
           logger.debug(
             s"MultiSplitSimpleAggregateColumnarReader: no matching docs across ${partition.splits.length} splits"
           )
-          batch = null
+          if (SimpleAggregateEmptyResult.countStarIndex(partition.aggregation) >= 0)
+            batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
           return
         }
 
@@ -528,12 +531,7 @@ class MultiSplitSimpleAggregateColumnarReader(
   }
 
   private def hasZeroCount(ffiBatches: Array[ColumnarBatch]): Boolean =
-    partition.aggregation.aggregateExpressions.zipWithIndex
-      .collectFirst {
-        case (_: Count, idx) if idx < ffiBatches.length     => ffiBatches(idx)
-        case (_: CountStar, idx) if idx < ffiBatches.length => ffiBatches(idx)
-      }
-      .exists(countBatch => countBatch.numRows() > 0 && countBatch.column(0).getLong(0) == 0L)
+    SimpleAggregateColumnarReader.hasZeroCount(partition.aggregation, ffiBatches)
 
   private def createSimpleAggregateReadSchema(): StructType = {
     val fields = partition.aggregation.aggregateExpressions.zipWithIndex.map {
