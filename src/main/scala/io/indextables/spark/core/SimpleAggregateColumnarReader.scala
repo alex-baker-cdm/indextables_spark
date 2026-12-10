@@ -31,14 +31,18 @@ import io.indextables.spark.filters.MixedBooleanFilter
 import io.indextables.spark.search.SplitSearchEngine
 import io.indextables.spark.storage.GlobalSplitCacheManager
 import io.indextables.spark.transaction.EnhancedTransactionLogCache
-import io.indextables.tantivy4java.split.SplitMatchAllQuery
+import io.indextables.tantivy4java.split.{SplitMatchAllQuery, SplitQuery}
 import org.slf4j.LoggerFactory
 
 private object SimpleAggregateColumnarReader {
-  def hasZeroCount(aggregation: Aggregation, ffiBatches: Array[ColumnarBatch]): Boolean = {
-    val idx = SimpleAggregateEmptyResult.countIndex(aggregation)
-    ffiBatches.lift(idx).exists(batch => batch.numRows() > 0 && batch.column(0).getLong(0) == 0L)
-  }
+  def hasNoMatches(aggregation: Aggregation, ffiBatches: Array[ColumnarBatch])(hasMatches: => Boolean): Boolean =
+    SimpleAggregateEmptyResult.hasNoMatches(
+      aggregation,
+      i => {
+        val batch = ffiBatches(i)
+        batch.numRows() > 0 && !batch.column(0).isNullAt(0) && batch.column(0).getLong(0) > 0L
+      }
+    )(hasMatches)
 }
 
 /**
@@ -117,7 +121,8 @@ class SimpleAggregateColumnarReader(
       val searcher = splitSearchEngine.getSplitSearcher()
 
       // Build query from filters (same logic as InternalRow reader)
-      val queryAstJson = buildQueryAstJson(splitSearchEngine)
+      val splitQuery   = buildSplitQuery(splitSearchEngine)
+      val queryAstJson = splitQuery.toQueryAstJson()
 
       // Build aggregations and execute via single-pass multi-agg FFI
       // Uses multiSplitMultiAggregateArrowFfi with single searcher — searches once, exports all aggs
@@ -129,11 +134,12 @@ class SimpleAggregateColumnarReader(
       val ffiBatches = helper.executeMultiSplitMultiAgg(cacheManager, searchers, queryAstJson, aggregations)
 
       try {
-        // Check for zero-count (empty split)
-        if (hasZeroCount(ffiBatches)) {
+        val empty = SimpleAggregateColumnarReader.hasNoMatches(partition.aggregation, ffiBatches) {
+          SimpleAggregateEmptyResult.hasMatches(searcher, splitQuery)
+        }
+        if (empty) {
           logger.debug(s"SimpleAggregateColumnarReader: no matching docs in split ${partition.split.path}")
-          if (SimpleAggregateEmptyResult.needsPartial(partition.aggregation))
-            batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
+          batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
           return
         }
 
@@ -166,7 +172,7 @@ class SimpleAggregateColumnarReader(
       case _                        => ""
     }
 
-  private def buildQueryAstJson(splitSearchEngine: SplitSearchEngine): String = {
+  private def buildSplitQuery(splitSearchEngine: SplitSearchEngine): SplitQuery = {
     // Strip partition filters
     val nonPartitionPushedFilters = if (partition.partitionColumns.nonEmpty && partition.pushedFilters.nonEmpty) {
       MixedBooleanFilter.stripPartitionOnlyFilters(partition.pushedFilters, partition.partitionColumns)
@@ -182,7 +188,7 @@ class SimpleAggregateColumnarReader(
 
     val allFilters = nonPartitionPushedFilters ++ cleanedIndexQueryFilters
 
-    val splitQuery = if (allFilters.nonEmpty) {
+    if (allFilters.nonEmpty) {
       val splitFieldNames = {
         val schema = splitSearchEngine.getSchema()
         try Some(schema.getFieldNames().asScala.toSet)
@@ -194,8 +200,6 @@ class SimpleAggregateColumnarReader(
     } else {
       new SplitMatchAllQuery()
     }
-
-    splitQuery.toQueryAstJson()
   }
 
   private def buildAggregations(): Array[(String, io.indextables.tantivy4java.split.SplitAggregation)] = {
@@ -242,9 +246,6 @@ class SimpleAggregateColumnarReader(
 
     result.toArray
   }
-
-  private def hasZeroCount(ffiBatches: Array[ColumnarBatch]): Boolean =
-    SimpleAggregateColumnarReader.hasZeroCount(partition.aggregation, ffiBatches)
 
   private def createSimpleAggregateReadSchema(): StructType = {
     val fields = partition.aggregation.aggregateExpressions.zipWithIndex.map {
@@ -297,7 +298,7 @@ class SimpleAggregateColumnarReader(
       case count: Count => Some(extractFieldName(count.column))
     }.flatten
 
-    fieldFromAgg.getOrElse {
+    SimpleAggregateEmptyResult.nonNullableFastField(partition.schema, fastFields).orElse(fieldFromAgg).getOrElse {
       if (fastFields.nonEmpty) {
         val numericFastField = fastFields.find { fieldName =>
           partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
@@ -413,20 +414,22 @@ class MultiSplitSimpleAggregateColumnarReader(
         cacheConfig,
         Some(IndexTables4SparkOptions(partition.config))
       )
-      val queryAstJson = buildQueryAstJson(firstEngine)
+      val splitQuery   = buildSplitQuery(firstEngine)
+      val queryAstJson = splitQuery.toQueryAstJson()
 
       // Build aggregations and execute via native multi-split single-pass FFI (FR-C)
       val aggregations = buildAggregations()
       val ffiBatches   = helper.executeMultiSplitMultiAgg(cacheManager, searchers, queryAstJson, aggregations)
 
       try {
-        // Check for zero-count
-        if (hasZeroCount(ffiBatches)) {
+        val empty = SimpleAggregateColumnarReader.hasNoMatches(partition.aggregation, ffiBatches) {
+          searchers.asScala.exists(SimpleAggregateEmptyResult.hasMatches(_, splitQuery))
+        }
+        if (empty) {
           logger.debug(
             s"MultiSplitSimpleAggregateColumnarReader: no matching docs across ${partition.splits.length} splits"
           )
-          if (SimpleAggregateEmptyResult.needsPartial(partition.aggregation))
-            batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
+          batch = SimpleAggregateEmptyResult.batch(partition.aggregation, createSimpleAggregateReadSchema())
           return
         }
 
@@ -460,7 +463,7 @@ class MultiSplitSimpleAggregateColumnarReader(
       case _                        => ""
     }
 
-  private def buildQueryAstJson(splitSearchEngine: SplitSearchEngine): String = {
+  private def buildSplitQuery(splitSearchEngine: SplitSearchEngine): SplitQuery = {
     val nonPartitionPushedFilters = if (partition.partitionColumns.nonEmpty && partition.pushedFilters.nonEmpty) {
       MixedBooleanFilter.stripPartitionOnlyFilters(partition.pushedFilters, partition.partitionColumns)
     } else {
@@ -475,7 +478,7 @@ class MultiSplitSimpleAggregateColumnarReader(
 
     val allFilters = nonPartitionPushedFilters ++ cleanedIndexQueryFilters
 
-    val splitQuery = if (allFilters.nonEmpty) {
+    if (allFilters.nonEmpty) {
       val splitFieldNames = {
         val schema = splitSearchEngine.getSchema()
         try Some(schema.getFieldNames().asScala.toSet)
@@ -487,8 +490,6 @@ class MultiSplitSimpleAggregateColumnarReader(
     } else {
       new SplitMatchAllQuery()
     }
-
-    splitQuery.toQueryAstJson()
   }
 
   private def buildAggregations(): Array[(String, io.indextables.tantivy4java.split.SplitAggregation)] = {
@@ -529,9 +530,6 @@ class MultiSplitSimpleAggregateColumnarReader(
 
     result.toArray
   }
-
-  private def hasZeroCount(ffiBatches: Array[ColumnarBatch]): Boolean =
-    SimpleAggregateColumnarReader.hasZeroCount(partition.aggregation, ffiBatches)
 
   private def createSimpleAggregateReadSchema(): StructType = {
     val fields = partition.aggregation.aggregateExpressions.zipWithIndex.map {
@@ -582,7 +580,7 @@ class MultiSplitSimpleAggregateColumnarReader(
       case count: Count => Some(extractFieldName(count.column))
     }.flatten
 
-    fieldFromAgg.getOrElse {
+    SimpleAggregateEmptyResult.nonNullableFastField(partition.schema, fastFields).orElse(fieldFromAgg).getOrElse {
       if (fastFields.nonEmpty) {
         val numericFastField = fastFields.find { fieldName =>
           partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))

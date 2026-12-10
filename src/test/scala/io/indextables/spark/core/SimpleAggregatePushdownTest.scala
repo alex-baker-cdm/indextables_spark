@@ -124,9 +124,19 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
                   actual.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
                   val expected = raw.where("payment_id = 10").selectExpr(expressions: _*).collect().toSeq
                   expected shouldBe Seq(expectedRow)
-                  expressions.mkString(", ") -> (actual.collect().toSeq == expected)
+                  val noMatch = indexed.where("payment_id = 11").selectExpr(expressions: _*)
+                  noMatch.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+                  noMatch.collect()
+                  val emptyPartial = noMatch.queryExecution.executedPlan.executeCollect().head
+                  emptyPartial.isNullAt(0) shouldBe false
+                  emptyPartial.isNullAt(1) shouldBe false
+                  noMatch
+                    .collect()
+                    .toSeq shouldBe raw.where("payment_id = 11").selectExpr(expressions: _*).collect().toSeq
+                  val actualRows = actual.collect().toSeq
+                  (expressions.mkString(", "), actualRows, expected, actual.queryExecution.executedPlan.toString)
               }
-              comparisons.collect { case (query, false) => query } shouldBe empty
+              comparisons.filter { case (_, actual, expected, _) => actual != expected } shouldBe empty
             }
           }
         }

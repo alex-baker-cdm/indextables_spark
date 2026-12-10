@@ -42,6 +42,7 @@ import org.apache.spark.sql.SparkSession
 import io.indextables.spark.filters.MixedBooleanFilter
 import io.indextables.spark.transaction.{EnhancedTransactionLogCache, TransactionLogInterface}
 import io.indextables.spark.util.{PartitionUtils, SplitsPerTaskCalculator}
+import io.indextables.tantivy4java.split.{SplitQuery, SplitSearcher}
 import io.indextables.tantivy4java.split.merge.QuickwitSplit
 import org.slf4j.LoggerFactory
 
@@ -312,17 +313,26 @@ class IndexTables4SparkSimpleAggregateBatch(
 private case object EmptySimpleAggregatePartition extends InputPartition
 
 private[core] object SimpleAggregateEmptyResult {
-  private def countStarIndex(aggregation: Aggregation): Int =
-    aggregation.aggregateExpressions.indexWhere(_.isInstanceOf[CountStar])
+  private def isCount(expression: org.apache.spark.sql.connector.expressions.aggregate.AggregateFunc): Boolean =
+    expression.isInstanceOf[CountStar] || expression.isInstanceOf[Count]
 
-  def needsPartial(aggregation: Aggregation): Boolean = {
+  def needsPartial(aggregation: Aggregation): Boolean =
+    aggregation.aggregateExpressions.exists(isCount)
+
+  def hasNoMatches(aggregation: Aggregation, isPositiveCount: Int => Boolean)(hasMatches: => Boolean): Boolean = {
     val expressions = aggregation.aggregateExpressions
-    countStarIndex(aggregation) >= 0 || (expressions.length == 1 && expressions(0).isInstanceOf[Count])
+    expressions.exists(isCount) &&
+    !expressions.indices.exists(i => isCount(expressions(i)) && isPositiveCount(i)) &&
+    !hasMatches
   }
 
-  def countIndex(aggregation: Aggregation): Int = {
-    val star = countStarIndex(aggregation)
-    if (star >= 0) star else aggregation.aggregateExpressions.indexWhere(_.isInstanceOf[Count])
+  def nonNullableFastField(schema: StructType, fastFields: Iterable[String]): Option[String] =
+    schema.fields.find(field => !field.nullable && fastFields.exists(_ == field.name)).map(_.name)
+
+  def hasMatches(searcher: SplitSearcher, query: SplitQuery): Boolean = {
+    val result = searcher.search(query, 1)
+    try !result.getHits.isEmpty
+    finally result.close()
   }
 
   // Spark merges a pushed COUNT using SUM, which needs a zero partial rather than no input.
@@ -748,32 +758,35 @@ class IndexTables4SparkSimpleAggregateReader(
               }.flatten
 
               val selectedField = companionTrackingField.getOrElse {
-                fieldFromAgg.getOrElse {
-                  if (fastFieldsFromDocMapping.nonEmpty) {
-                    val numericFastField = fastFieldsFromDocMapping.find { fieldName =>
-                      partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
-                    }
-                    val field = numericFastField.getOrElse(fastFieldsFromDocMapping.head)
-                    logger.debug(s"COUNT(*) FIELD SELECTION: Using fast field from docMapping: '$field' (numeric preferred: ${numericFastField.isDefined})")
-                    field
-                  } else {
-                    // No docMapping fast fields - fall back to auto-fast-field, numeric first
-                    val numericField = partition.schema.fields
-                      .find(f => numericTypes.contains(f.dataType))
-                      .map(_.name)
+                SimpleAggregateEmptyResult
+                  .nonNullableFastField(partition.schema, fastFieldsFromDocMapping)
+                  .orElse(fieldFromAgg)
+                  .getOrElse {
+                    if (fastFieldsFromDocMapping.nonEmpty) {
+                      val numericFastField = fastFieldsFromDocMapping.find { fieldName =>
+                        partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
+                      }
+                      val field = numericFastField.getOrElse(fastFieldsFromDocMapping.head)
+                      logger.debug(s"COUNT(*) FIELD SELECTION: Using fast field from docMapping: '$field' (numeric preferred: ${numericFastField.isDefined})")
+                      field
+                    } else {
+                      // No docMapping fast fields - fall back to auto-fast-field, numeric first
+                      val numericField = partition.schema.fields
+                        .find(f => numericTypes.contains(f.dataType))
+                        .map(_.name)
 
-                    val autoFastField = numericField.orElse {
-                      partition.schema.fields.find(_.dataType == StringType).map(_.name)
-                    }
+                      val autoFastField = numericField.orElse {
+                        partition.schema.fields.find(_.dataType == StringType).map(_.name)
+                      }
 
-                    autoFastField.getOrElse {
-                      throw new IllegalArgumentException(
-                        s"COUNT(*) aggregation requires at least one fast field. " +
-                          s"Please configure a fast field using spark.indextables.indexing.fastfields."
-                      )
+                      autoFastField.getOrElse {
+                        throw new IllegalArgumentException(
+                          s"COUNT(*) aggregation requires at least one fast field. " +
+                            s"Please configure a fast field using spark.indextables.indexing.fastfields."
+                        )
+                      }
                     }
                   }
-                }
               }
 
               logger.debug(s"COUNT(*) FIELD SELECTION: Selected field '$selectedField' for COUNT(*)")
@@ -1014,27 +1027,19 @@ class IndexTables4SparkSimpleAggregateReader(
           }
       }
 
-      // Check if we have any matching documents by looking for a COUNT or COUNT(*) aggregation
-      // For splits with no matches, we should not emit a row to avoid polluting MIN/MAX with zeros
-      val hasMatchingDocs = {
-        // Find the index of COUNT or COUNT(*) aggregation
-        val countIndex = SimpleAggregateEmptyResult.countIndex(partition.aggregation)
-
-        if (countIndex >= 0 && countIndex < aggregationResults.length) {
-          aggregationResults(countIndex) match {
-            case count: java.lang.Long => count != 0L
-            case _                     => true
+      val empty = SimpleAggregateEmptyResult.hasNoMatches(
+        partition.aggregation,
+        i =>
+          aggregationResults(i) match {
+            case count: java.lang.Long => count > 0L
+            case _                     => false
           }
-        } else {
-          true
-        }
+      ) {
+        SimpleAggregateEmptyResult.hasMatches(searcher, splitQuery)
       }
 
-      if (!hasMatchingDocs) {
-        if (SimpleAggregateEmptyResult.needsPartial(partition.aggregation))
-          Array(SimpleAggregateEmptyResult.row(partition.aggregation))
-        else
-          Array.empty[InternalRow]
+      if (empty) {
+        Array(SimpleAggregateEmptyResult.row(partition.aggregation))
       } else {
         // Create a single row with all aggregation results
         val row = InternalRow.fromSeq(aggregationResults.toSeq)
