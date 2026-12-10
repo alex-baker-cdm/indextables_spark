@@ -112,6 +112,9 @@ const pacific = new Intl.DateTimeFormat('en-US', {
   timeZone:'America/Los_Angeles', month:'short', day:'numeric', hour:'numeric', minute:'2-digit',
 });
 const displayTime = ts => pacific.format(new Date(ts)) + ' PT';
+const pacificClock = new Intl.DateTimeFormat('en-US', {
+  timeZone:'America/Los_Angeles', hour:'numeric', minute:'2-digit', second:'2-digit',
+});
 const timelineOrder = (a,b) => Date.parse(b.ts) - Date.parse(a.ts);
 const eventName = kind => ({
   payment_failure_spike:'Payment failure spike', search_parity_mismatch:'Search parity',
@@ -295,7 +298,7 @@ function render(data) {
   const w = data.watcher;
   const build = w?.index_build?.startsWith('13055d1') ? '0.5.5 + PR #3 fix (13055d1)' : w?.index_build;
   el('status').textContent = (data.store === 'snowflake' ? 'Snowflake' : 'DuckDB stand-in') +
-    (w ? ' · IndexTables ' + build + ' · Last check ' + new Date(w.ts).toLocaleTimeString() : ' · Waiting for first watcher tick');
+    (w ? ' · IndexTables ' + build + ' · Last check ' + pacificClock.format(new Date(w.ts)) + ' PT' : ' · Waiting for first watcher tick');
   const payments = (w?.summaries ?? []).filter(row => row[2] === 'payments');
   const day = payments.at(-1)?.[0];
   table('summary', ['Day', 'Product', 'Payments', 'Failed', 'Rate'], payments.filter(row => row[0] === day)
@@ -328,12 +331,14 @@ function render(data) {
   renderTimeline(data);
   const candidates = {'optimized.yaml':'Structured full-text comparator', 'scoped-timeout-search.yaml':'Scoped timeout search',
     'parquet-fastfields.yaml':'Parquet fast fields', 'prewarm-index.yaml':'Prewarm IndexTables', 'snowflake-result-cache.yaml':'Snowflake result cache'};
-  const roundPriority = row => row.kept ? (row.candidate === 'reuse-index-plan.yaml' ? 0 : 1) : 2;
+  const inconclusive = row => row.kept && ['optimized.yaml', 'scoped-timeout-search.yaml'].includes(row.candidate);
+  const roundPriority = row => inconclusive(row) ? 3 : row.kept ? (row.candidate === 'reuse-index-plan.yaml' ? 0 : 1) : 2;
   const rounds = [...data.rounds].sort((a,b) => roundPriority(a) - roundPriority(b)).map(row => [
     row.candidate === 'reuse-index-plan.yaml' ? [['Plan reuse (PR #5)', pr(5)]] : (candidates[row.candidate] ?? row.candidate),
     row.candidate === 'reuse-index-plan.yaml' ? 'p50: 581 → 115 ms · p95: 797 → 142 ms (30 samples per path)'
       : row.before_p95 == null ? '—' : 'p95: ' + Math.round(row.before_p95) + ' → ' + Math.round(row.after_p95) + ' ms',
-    (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason,
+    inconclusive(row) ? 'Kept at no estimated cost increase; latency improvement not established (9 samples per run).'
+      : (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason,
   ]);
   rounds.unshift([
     [['Transaction-log listing reuse (PR #7)', pr(7)]],
@@ -343,8 +348,15 @@ function render(data) {
     [['Snowflake session reuse (PR #10)', pr(10)]],
     '/api/status p50: 4,262 → 667 ms · p95: 5,341 → 1,154 ms (30 requests per path)',
     'Kept: Reusing the Snowflake session avoids reconnecting and reinitializing state on each dashboard refresh.',
+  ], [
+    [['Index mode for count aggregates (PR #8)', pr(8)]],
+    'Cold checksum p50: 21.3 s HYBRID vs 3.5 s DISABLED (23 GB, 55M rows on EMR)',
+    'Recommendation: For cold checksum workloads using IndexTables, consider FASTFIELDS MODE DISABLED. Profiling the earlier 93 s aggregate found fast-field preparation dominated; DISABLED uses a larger index (3.72 GB vs 3.08 GB in HYBRID).',
   ]);
   table('rounds', ['Candidate', 'Before → after', 'Result'], rounds);
+  const benchmark = add(el('rounds'), 'p', '');
+  evidence(benchmark, [['Realistic-text EMR benchmark (PR #8)', pr(8)]]);
+  benchmark.append(' · On 23 GB, IndexTables HYBRID vs plain Spark: rare phrase p50 8.0 vs 16.9 s cold (55 MB vs 22.6 GB read), 0.39 vs 14.3 s warm. Spark wins the cold aggregates.');
 }
 async function refresh() {
   try {
