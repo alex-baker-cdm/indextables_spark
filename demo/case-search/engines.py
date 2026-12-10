@@ -2,6 +2,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -179,16 +181,39 @@ class DuckSummaries:
 
 class SnowEngine:
     mode = "Snowflake"
+    idle_check_seconds = 300
 
     def __init__(self, result_cache=False):
         self.table = self.table_name("SNOWFLAKE_SUMMARY_TABLE")
+        self.result_cache = result_cache
+        self.lock = threading.RLock()
+        self.connect()
+
+    def connect(self):
         try:
             database, schema, _ = self.table.split(".")
             self.conn = snowflake_connect(database=database, schema=schema,
                                           role=os.getenv("SNOWFLAKE_ROLE", "DEMO_LOADER"))
-            self.execute(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if result_cache else 'FALSE'}")
+            self.run(f"ALTER SESSION SET USE_CACHED_RESULT = {'TRUE' if self.result_cache else 'FALSE'}")
         except Exception as exc:
             self.raise_snow(exc)
+
+    def healthy(self):
+        if self.conn.is_closed():
+            return False
+        if time.monotonic() - self.used < self.idle_check_seconds:
+            return True
+        try:
+            self.run("SELECT 1")
+            return True
+        except Exception:
+            return False
+
+    def run(self, sql, params=()):
+        with self.conn.cursor() as cursor:
+            rows = cursor.execute(sql, params).fetchall()
+        self.used = time.monotonic()
+        return rows
 
     @staticmethod
     def raise_snow(exc):
@@ -204,11 +229,23 @@ class SnowEngine:
         return value
 
     def execute(self, sql, params=()):
-        try:
+        with self.lock:
+            if not self.healthy():
+                self.conn.close()
+                self.connect()
+            try:
+                return self.run(sql, params)
+            except Exception as exc:
+                self.raise_snow(exc)
+
+    def executemany(self, sql, rows):
+        with self.lock:
+            if not self.healthy():
+                self.conn.close()
+                self.connect()
             with self.conn.cursor() as cursor:
-                return cursor.execute(sql, params).fetchall()
-        except Exception as exc:
-            self.raise_snow(exc)
+                cursor.executemany(sql, rows)
+            self.used = time.monotonic()
 
     def summary(self):
         return self.execute(f"SELECT {SUMMARY_COLUMNS} FROM {self.table} ORDER BY 1,2,3")
@@ -217,15 +254,16 @@ class SnowEngine:
         self.execute(f"""CREATE TABLE IF NOT EXISTS {self.table} (
             event_day VARCHAR, product VARCHAR, service VARCHAR, attempted INTEGER, failed INTEGER,
             failure_rate DOUBLE, p95_latency_ms DOUBLE)""")
-        try:
-            with self.conn.cursor() as cursor:
-                cursor.execute("BEGIN")
-                cursor.execute(f"DELETE FROM {self.table}")
-                cursor.executemany(f"INSERT INTO {self.table} VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
-                self.conn.commit()
-        except Exception as exc:
-            self.conn.rollback()
-            self.raise_snow(exc)
+        with self.lock:
+            try:
+                with self.conn.cursor() as cursor:
+                    cursor.execute("BEGIN")
+                    cursor.execute(f"DELETE FROM {self.table}")
+                    cursor.executemany(f"INSERT INTO {self.table} VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+                    self.conn.commit()
+            except Exception as exc:
+                self.conn.rollback()
+                self.raise_snow(exc)
 
     def close(self):
         self.conn.close()

@@ -111,7 +111,7 @@ def snowflake_connect(**options):
         warehouse=os.environ["SNOWFLAKE_WAREHOUSE"], authenticator="SNOWFLAKE_JWT",
         private_key=key.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption()),
         paramstyle="qmark", login_timeout=12, network_timeout=20, client_session_keep_alive=False,
-        **options,
+        **{"platform_detection_timeout_seconds": 0.0, **options},
     )
 
 
