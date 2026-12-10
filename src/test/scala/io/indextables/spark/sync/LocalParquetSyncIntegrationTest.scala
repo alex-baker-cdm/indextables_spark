@@ -482,6 +482,45 @@ class LocalParquetSyncIntegrationTest
     }
   }
 
+  test("PARQUET_ONLY timestamp row scan should be independent of a histogram union branch") {
+    withTimestampRangeCompanion {
+      val expected = spark
+        .sql(
+          """SELECT 'rows' AS branch, id AS value FROM raw_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'
+            |UNION ALL
+            |SELECT 'bucket' AS branch, COUNT(*) AS value FROM raw_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY date_trunc('hour', ts)""".stripMargin
+        )
+        .collect()
+        .toSeq
+        .groupBy(_.getString(0))
+        .map { case (branch, rows) => branch -> rows.map(_.getLong(1)).sorted }
+      val actual = spark
+        .sql(
+          """SELECT 'rows' AS branch, id AS value FROM indexed_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'
+            |UNION ALL
+            |SELECT 'bucket' AS branch, COUNT(*) AS value FROM indexed_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY indextables_date_histogram(ts, '1h')""".stripMargin
+        )
+        .collect()
+        .toSeq
+        .groupBy(_.getString(0))
+        .map { case (branch, rows) => branch -> rows.map(_.getLong(1)).sorted }
+      actual.map { case (branch, rows) => branch -> rows.size } shouldBe
+        expected.map { case (branch, rows) => branch -> rows.size }
+      actual shouldBe expected
+    }
+  }
+
+  test("PARQUET_ONLY unfiltered fast scan should keep its cap after a timestamp residual scan") {
+    withTimestampRangeCompanion {
+      val unfiltered = "SELECT id FROM indexed_timestamp_candidates"
+      spark.sql(unfiltered).collect().length shouldBe 250
+      spark.sql(s"$unfiltered WHERE ts >= TIMESTAMP '2026-01-14'").collect().length shouldBe 251
+      spark.sql(unfiltered).collect().length shouldBe 250
+    }
+  }
+
   test("INDEXING MODES should be stored in companion metadata") {
     withTempPath { tempDir =>
       val parquetPath = new File(tempDir, "parquet_modes").getAbsolutePath
