@@ -1,0 +1,3 @@
+# summary anomaly
+
+Clone the event’s repo and commit, use the documented Snowflake env and IndexTables JAR with the event’s dataset, and run `python case_search.py detect --output .local/alert.json`; confirm the day, product, attempts, failures and prior baseline. Search the indicated window with `python case_search.py search-events '<phrase>' --day <day> --product <product>`; count matching failed and successful events, compare at least one competing explanation, and bring back the specific release, error code, and disconfirming evidence. Preserve the planted label and record your conclusion through the event’s decision command.

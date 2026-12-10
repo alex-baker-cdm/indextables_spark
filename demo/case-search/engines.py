@@ -262,24 +262,26 @@ class SparkEngine:
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 
-    def path(self, mode, fastfields="hybrid"):
+    def path(self, mode, fastfields="hybrid", source=None):
         suffix = "" if fastfields == "hybrid" else "-parquet-only"
-        return f"{self.uri}/companion-{mode}{suffix}"
+        return f"{source or self.uri}/companion-{mode}{suffix}"
 
-    def build(self, mode, fastfields="hybrid", target_input_size="2G"):
+    def build(self, mode, fastfields="hybrid", target_input_size="2G", source=None):
         if mode not in {"string", "text"}:
             raise ValueError("Invalid description indexing mode.")
+        source = source or self.uri
         rows = self.spark.sql(f"""
-            BUILD INDEXTABLES COMPANION FOR PARQUET '{self.uri}/data'
+            BUILD INDEXTABLES COMPANION FOR PARQUET '{source}/data'
             INDEXING MODES ('message':'{mode}')
             FASTFIELDS MODE {fastfields.upper()}
             TARGET INPUT SIZE {target_input_size}
-            AT LOCATION '{self.path(mode, fastfields)}'
+            AT LOCATION '{self.path(mode, fastfields, source)}'
         """).collect()
         return [row.asDict() for row in rows]
 
-    def rollup(self, output):
-        self.spark.read.parquet(f"s3a://{self.uri[5:]}/data").createOrReplaceTempView("events")
+    def rollup(self, output, extra_source=None):
+        sources = [self.uri] + ([extra_source] if extra_source else [])
+        self.spark.read.parquet(*(f"s3a://{uri[5:]}/data" for uri in sources)).createOrReplaceTempView("events")
         rows = self.spark.sql("""
             SELECT CAST(to_date(ts) AS STRING) AS event_day, product, service,
                    count(payment_id) AS attempted,
@@ -295,8 +297,8 @@ class SparkEngine:
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
     def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
-              reuse=False, fastfields="hybrid", push_scope=True):
-        target = self.path(mode, fastfields)
+              reuse=False, fastfields="hybrid", push_scope=True, source=None):
+        target = self.path(mode, fastfields, source)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
             self.prewarmed.add(target)
@@ -314,6 +316,34 @@ class SparkEngine:
     def register_index(self, target):
         (self.spark.read.format(PROVIDER).option("spark.indextables.read.mode", "complete")
          .load(target).createOrReplaceTempView("events_index"))
+
+    def raw_parity(self):
+        self.spark.read.parquet(f"s3a://{self.uri[5:]}/data").createOrReplaceTempView("raw_events")
+        return [(row.event_id,) for row in self.spark.sql("""
+            SELECT event_id FROM raw_events WHERE message LIKE '%processor timeout%'
+            AND product = 'card' AND ts >= TIMESTAMP '2026-01-14' AND ts < TIMESTAMP '2026-01-15'
+            ORDER BY event_id
+        """).collect()]
+
+    def indexed_parity(self, mode, fastfields):
+        return self.query(mode, "processor timeout", day="2026-01-14", product="card", fastfields=fastfields)
+
+    def payment_counts(self, mode, fastfields, release):
+        sources = [self.path(mode, fastfields)]
+        if release:
+            sources.append(self.path("text", "hybrid", release["source"]))
+        output = {}
+        for source in sources:
+            self.register_index(source)
+            for day, product, attempted, failed in self.spark.sql("""
+                SELECT CAST(to_date(ts) AS STRING), product, count(payment_id),
+                       count_if(payment_id IS NOT NULL AND status = 'failed')
+                FROM events_index GROUP BY 1,2
+            """).collect():
+                counts = output.setdefault((day, product), [0, 0])
+                counts[0] += attempted
+                counts[1] += failed
+        return [(day, product, *counts) for (day, product), counts in sorted(output.items())]
 
     def search_frame(self, target, phrase, details=False, day=None, product=None, push_scope=True):
         self.register_index(target)

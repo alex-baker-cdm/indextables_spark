@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Payment platform · Devin watch</title>
+<style>
+  body{margin:auto;max-width:1120px;padding:2rem;font:18px/1.5 system-ui,sans-serif;color:#17233a;background:#f1f5f9}
+  h1,h2,p{margin:.35rem 0 1rem} h2{font-size:1.2rem} header{margin-bottom:1.4rem}
+  main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:1rem}
+  section{border:1px solid #cbd5e1;border-radius:12px;padding:1rem;background:white}
+  .wide{grid-column:1/-1} table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
+  td,th{border-bottom:1px solid #e2e8f0;padding:.4rem;vertical-align:top} .warning{color:#9a3412;font-weight:bold}
+  .good{color:#166534} .muted{color:#475569} svg{display:block;width:100%;height:auto}
+  a{color:#1d4ed8} li{margin-bottom:.5rem}
+</style>
+<header><p class="muted">Synthetic payment events · Capital One demo</p>
+<h1>Devin watches the payment platform</h1>
+<p id="status" aria-live="polite">Connecting to the watcher…</p></header>
+<main>
+<section><h2>Latest daily payment summary</h2><div id="summary"></div></section>
+<section><h2>Search parity and reconciliation</h2><div id="parity"></div></section>
+<section class="wide"><h2>Probe p95 over time</h2><div id="telemetry"></div></section>
+<section><h2>Watcher events and Devin decisions</h2><ol id="timeline"></ol></section>
+<section><h2>Measured optimization history</h2><div id="rounds"></div></section>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const format = new Intl.NumberFormat();
+function add(parent, tag, value, className) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+function table(id, headers, rows) {
+  const target = el(id);
+  target.replaceChildren();
+  const t = add(target, 'table', '');
+  const head = add(add(t, 'thead', ''), 'tr', '');
+  headers.forEach(h => add(head, 'th', h));
+  const body = add(t, 'tbody', '');
+  rows.forEach(values => {
+    const row = add(body, 'tr', '');
+    values.forEach(value => add(row, 'td', value));
+  });
+}
+function charts(rows) {
+  const target = el('telemetry');
+  target.replaceChildren();
+  for (const type of ['probe_summary', 'probe_text']) {
+    const group = rows.filter(row => row.query_type === type);
+    if (!group.length) continue;
+    const good = group.filter(row => row.status === 'ok');
+    const values = good.map((_, i) => {
+      const sample = good.slice(Math.max(0, i - 19), i + 1).map(r => r.latency_ms).sort((a,b) => a-b);
+      return sample[Math.ceil(.95 * sample.length) - 1];
+    });
+    add(target, 'p', group.at(-1).route + ' · rolling p95: ' + (values.length ? Math.round(values.at(-1)) + ' ms' : 'unavailable') +
+      ' · ' + (group.length - good.length) + ' errors / ' + group.length + ' probes');
+    if (values.length < 2) continue;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 600 44');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', group.at(-1).route + ' rolling p95 trend, oldest to newest');
+    const line = document.createElementNS(svg.namespaceURI, 'polyline');
+    line.setAttribute('points', values.map((v, i) => [i * 600 / (values.length - 1), 41 - v * 37 / Math.max(...values, 1)].join(',')).join(' '));
+    line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#1d4ed8'); line.setAttribute('stroke-width', '2');
+    svg.append(line); target.append(svg);
+  }
+}
+function render(data) {
+  const w = data.watcher;
+  el('status').textContent = (data.store === 'snowflake' ? 'Snowflake' : 'DuckDB stand-in') +
+    (w ? ' · IndexTables ' + w.index_build + ' · Last check ' + new Date(w.ts).toLocaleTimeString() : ' · Waiting for first watcher tick');
+  const payments = (w?.summaries ?? []).filter(row => row[2] === 'payments');
+  const day = payments.at(-1)?.[0];
+  table('summary', ['Day', 'Product', 'Payments', 'Failed', 'Rate'], payments.filter(row => row[0] === day)
+    .map(row => [row[0], row[1], format.format(row[3]), format.format(row[4]), (100 * row[5]).toFixed(2) + '%']));
+  if (w?.planted_release) add(el('summary'), 'p', 'Planted incident: bank routing release · ' + w.planted_release.day, 'warning');
+  table('parity', ['Index route', 'Index / Parquet', 'Status'], (w?.parity ?? [])
+    .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
+  if (w) {
+    add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
+      w.reconciliation.length ? w.reconciliation.length + ' count mismatches' : 'Payments reconcile by day and product',
+      w.reconciliation?.length === 0 ? 'good' : 'warning');
+    if (w.selected_route_blocked) add(el('parity'), 'p', 'Selected route blocked by parity check.', 'warning');
+  }
+  charts(data.telemetry);
+  const timeline = el('timeline'); timeline.replaceChildren();
+  [...data.events, ...data.decisions].sort((a,b) => b.ts.localeCompare(a.ts)).forEach(row => {
+    const text = row.kind ? row.kind.replaceAll('_', ' ') + ' · ' + row.action.replaceAll('_', ' ') : row.action + ': ' + row.reason;
+    const item = add(timeline, 'li', text);
+    if (row.kind) {
+      const d = JSON.parse(row.detail);
+      if (row.kind === 'search_parity_mismatch') add(item, 'p', d.route + ': ' + d.index_rows + ' index rows vs ' + d.raw_rows + ' Parquet rows', 'warning');
+      if (d.planted) add(item, 'p', 'Planted payment incident · ' + d.day + ' · ' + d.product, 'warning');
+    }
+    if (row.link && /^https?:\/\//.test(row.link)) { const link = add(item, 'a', 'Evidence'); link.href = row.link; }
+  });
+  table('rounds', ['Candidate', 'Result'], data.rounds.map(row => [row.candidate, (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason]));
+}
+async function refresh() {
+  try {
+    const result = await fetch('/api/status');
+    if (!result.ok) throw Error();
+    render(await result.json());
+  } catch { el('status').textContent = 'Unable to read demo state · retrying'; }
+  setTimeout(refresh, 10000);
+}
+refresh();
+</script>
+</html>
