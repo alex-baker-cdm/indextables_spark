@@ -22,26 +22,15 @@ import org.apache.spark.sql.connector.expressions.aggregate.{Aggregation, Count,
 import org.apache.spark.sql.connector.read.{Batch, InputPartition, PartitionReader, Scan}
 import org.apache.spark.sql.execution.vectorized.OnHeapColumnVector
 import org.apache.spark.sql.sources.Filter
-import org.apache.spark.sql.types.{
-  BooleanType,
-  DataType,
-  DateType,
-  DoubleType,
-  FloatType,
-  IntegerType,
-  LongType,
-  StringType,
-  StructField,
-  StructType,
-  TimestampType
-}
+import org.apache.spark.sql.types.{DataType, DoubleType, FloatType, IntegerType, LongType, StructField, StructType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.sql.vectorized.{ColumnVector, ColumnarBatch}
 import org.apache.spark.sql.SparkSession
 
 import io.indextables.spark.filters.MixedBooleanFilter
-import io.indextables.spark.transaction.{EnhancedTransactionLogCache, TransactionLogInterface}
-import io.indextables.spark.util.{PartitionUtils, SplitsPerTaskCalculator}
+import io.indextables.spark.transaction.{AddAction, EnhancedTransactionLogCache, TransactionLogInterface}
+import io.indextables.spark.util.{JsonUtil, PartitionUtils, SplitsPerTaskCalculator}
+import io.indextables.tantivy4java.aggregation.CountAggregation
 import io.indextables.tantivy4java.split.{SplitQuery, SplitSearcher}
 import io.indextables.tantivy4java.split.merge.QuickwitSplit
 import org.slf4j.LoggerFactory
@@ -326,9 +315,6 @@ private[core] object SimpleAggregateEmptyResult {
     !hasMatches
   }
 
-  def nonNullableFastField(schema: StructType, fastFields: Iterable[String]): Option[String] =
-    schema.fields.find(field => !field.nullable && fastFields.exists(_ == field.name)).map(_.name)
-
   def hasMatches(searcher: SplitSearcher, query: SplitQuery): Boolean = {
     val result = searcher.search(query, 1)
     try !result.getHits.isEmpty
@@ -353,6 +339,24 @@ private[core] object SimpleAggregateEmptyResult {
         column
     }
     new ColumnarBatch(columns, 1)
+  }
+}
+
+private[core] object SimpleAggregateCountStar {
+  def nativeAggregation(
+    name: String,
+    schema: StructType,
+    splits: Seq[AddAction]
+  ): CountAggregation = {
+    val fields =
+      splits.iterator.flatMap(split => EnhancedTransactionLogCache.getDocMappingMetadata(split).fieldNames).toSet ++
+        schema.fieldNames
+    val field = Iterator.from(0).map(i => s"__indextables_count_star_$i").find(f => !fields.contains(f)).get
+    new CountAggregation(name, field) {
+      // Tantivy uses an empty column for an unmapped field; missing supplies one value per matched document.
+      override def toAggregationJson(): String =
+        JsonUtil.toJson(Map("value_count" -> Map("field" -> field, "missing" -> 0)))
+    }
   }
 }
 
@@ -722,79 +726,10 @@ class IndexTables4SparkSimpleAggregateReader(
               aggNames += aggName
 
             case _: CountStar =>
-              // For COUNT(*), we need a fast field since CountAggregation requires fast fields.
-              // Prefer numeric fast fields (compact, fast) over string fast fields (heavy).
-              // Strategy: 1) numeric field from other aggregations, 2) numeric fast field from
-              //           docMapping, 3) string fast field, 4) auto-fast-field from schema
-              logger.debug(s"COUNT(*) FIELD SELECTION: Looking for fast field for COUNT(*) aggregation")
-
-              // Prefer numeric fast fields over string fast fields for counting performance
-              val numericTypes: Set[DataType] =
-                Set(IntegerType, LongType, FloatType, DoubleType, DateType, TimestampType, BooleanType)
-
-              val fastFieldsFromDocMapping = getFastFieldsFromDocMapping()
-
-              // Companion splits carry __pq_file_hash and __pq_row_in_file as non-null u64 fast
-              // fields on every indexed document. Using a user field for COUNT(*) is incorrect when
-              // that field has nulls — value_count skips null entries, undercounting the split.
-              // The companion tracking fields never have nulls, so always prefer them.
-              val companionTrackingField =
-                if (fastFieldsFromDocMapping.contains("__pq_file_hash")) Some("__pq_file_hash")
-                else if (fastFieldsFromDocMapping.contains("__pq_row_in_file")) Some("__pq_row_in_file")
-                else None
-
-              companionTrackingField.foreach(f =>
-                logger.debug(
-                  s"COUNT(*) FIELD SELECTION: Companion split — using tracking field '$f' (guaranteed non-null)"
-                )
-              )
-
-              // Try to find a numeric field from other aggregations first (guaranteed to be fast)
-              val fieldFromAgg = partition.aggregation.aggregateExpressions.collectFirst {
-                case sum: Sum     => Some(getFieldName(sum.column))
-                case min: Min     => Some(getFieldName(min.column))
-                case max: Max     => Some(getFieldName(max.column))
-                case count: Count => Some(getFieldName(count.column))
-              }.flatten
-
-              val selectedField = companionTrackingField.getOrElse {
-                SimpleAggregateEmptyResult
-                  .nonNullableFastField(partition.schema, fastFieldsFromDocMapping)
-                  .orElse(fieldFromAgg)
-                  .getOrElse {
-                    if (fastFieldsFromDocMapping.nonEmpty) {
-                      val numericFastField = fastFieldsFromDocMapping.find { fieldName =>
-                        partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
-                      }
-                      val field = numericFastField.getOrElse(fastFieldsFromDocMapping.head)
-                      logger.debug(s"COUNT(*) FIELD SELECTION: Using fast field from docMapping: '$field' (numeric preferred: ${numericFastField.isDefined})")
-                      field
-                    } else {
-                      // No docMapping fast fields - fall back to auto-fast-field, numeric first
-                      val numericField = partition.schema.fields
-                        .find(f => numericTypes.contains(f.dataType))
-                        .map(_.name)
-
-                      val autoFastField = numericField.orElse {
-                        partition.schema.fields.find(_.dataType == StringType).map(_.name)
-                      }
-
-                      autoFastField.getOrElse {
-                        throw new IllegalArgumentException(
-                          s"COUNT(*) aggregation requires at least one fast field. " +
-                            s"Please configure a fast field using spark.indextables.indexing.fastfields."
-                        )
-                      }
-                    }
-                  }
-              }
-
-              logger.debug(s"COUNT(*) FIELD SELECTION: Selected field '$selectedField' for COUNT(*)")
-
               val aggName = s"count_star_agg_$index"
               aggregations.put(
                 aggName,
-                new io.indextables.tantivy4java.aggregation.CountAggregation(aggName, selectedField)
+                SimpleAggregateCountStar.nativeAggregation(aggName, partition.schema, Seq(partition.split))
               )
               aggNames += aggName
 
@@ -1088,18 +1023,6 @@ class IndexTables4SparkSimpleAggregateReader(
       fieldName
     }
 
-  /**
-   * Read fast fields from docMappingJson metadata in the split. Uses cached DocMappingMetadata to avoid repeated JSON
-   * parsing.
-   */
-  private def getFastFieldsFromDocMapping(): Set[String] = {
-    // Use cached DocMappingMetadata - no JSON parsing here
-    val metadata = EnhancedTransactionLogCache.getDocMappingMetadata(partition.split)
-    if (metadata.fastFields.isEmpty) {
-      logger.debug("DOC MAPPING: No fast fields found in split metadata")
-    }
-    metadata.fastFields
-  }
 }
 
 /**

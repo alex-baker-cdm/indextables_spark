@@ -206,7 +206,9 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
               def query(df: DataFrame): DataFrame = df.where("payment_id <= 20").selectExpr(expressions: _*)
               val expected                        = query(raw).collect().toSeq
               expected shouldBe Seq(expectedRow)
-              val actual = query(indexed).collect().toSeq
+              val pushed = query(indexed)
+              pushed.queryExecution.executedPlan.toString should include("IndexTables4SparkSimpleAggregateScan")
+              val actual = pushed.collect().toSeq
               if (actual == expected) None else Some((expressions.mkString(", "), actual, expected))
           }
           mismatches shouldBe empty
@@ -223,11 +225,13 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
 
       withTempPath { source =>
         withTempPath { index =>
-          val data = spark.range(42, 45, 1, 1).select(
-            when(col("id") =!= 42, col("id")).as("payment_id"),
-            col("id").as("event_id"),
-            (col("id") + 65).as("latency_ms")
-          )
+          val data = spark
+            .range(42, 45, 1, 1)
+            .select(
+              when(col("id") =!= 42, col("id")).as("payment_id"),
+              col("id").as("event_id"),
+              when(col("id") < 44, col("id") + 65).as("latency_ms")
+            )
           data.write.mode(SaveMode.Overwrite).parquet(source)
           spark
             .sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")

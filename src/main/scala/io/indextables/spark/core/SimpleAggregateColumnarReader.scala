@@ -30,7 +30,6 @@ import io.indextables.spark.arrow.AggregationArrowFfiHelper
 import io.indextables.spark.filters.MixedBooleanFilter
 import io.indextables.spark.search.SplitSearchEngine
 import io.indextables.spark.storage.GlobalSplitCacheManager
-import io.indextables.spark.transaction.EnhancedTransactionLogCache
 import io.indextables.tantivy4java.aggregation.CountAggregation
 import io.indextables.tantivy4java.split.{SplitAggregation, SplitMatchAllQuery, SplitQuery}
 import org.slf4j.LoggerFactory
@@ -242,9 +241,11 @@ class SimpleAggregateColumnarReader(
             result += ((aggName, new io.indextables.tantivy4java.aggregation.CountAggregation(aggName, fieldName)))
 
           case _: CountStar =>
-            val selectedField = selectCountStarField()
-            val aggName       = s"count_star_agg_$index"
-            result += ((aggName, new io.indextables.tantivy4java.aggregation.CountAggregation(aggName, selectedField)))
+            val aggName = s"count_star_agg_$index"
+            result += ((
+              aggName,
+              SimpleAggregateCountStar.nativeAggregation(aggName, partition.schema, Seq(partition.split))
+            ))
 
           case sum: Sum =>
             val fieldName = extractFieldName(sum.column)
@@ -309,43 +310,6 @@ class SimpleAggregateColumnarReader(
     if (column.getClass.getSimpleName == "FieldReference") column.toString
     else io.indextables.spark.util.ExpressionUtils.extractFieldName(column)
 
-  private def selectCountStarField(): String = {
-    val numericTypes: Set[DataType] =
-      Set(IntegerType, LongType, FloatType, DoubleType, DateType, TimestampType, BooleanType)
-
-    // Prefer companion tracking fields
-    val fastFields = EnhancedTransactionLogCache.getDocMappingMetadata(partition.split).fastFields
-    if (fastFields.contains("__pq_file_hash")) return "__pq_file_hash"
-    if (fastFields.contains("__pq_row_in_file")) return "__pq_row_in_file"
-
-    // Try field from other aggregations
-    val fieldFromAgg = partition.aggregation.aggregateExpressions.collectFirst {
-      case sum: Sum     => Some(extractFieldName(sum.column))
-      case min: Min     => Some(extractFieldName(min.column))
-      case max: Max     => Some(extractFieldName(max.column))
-      case count: Count => Some(extractFieldName(count.column))
-    }.flatten
-
-    SimpleAggregateEmptyResult.nonNullableFastField(partition.schema, fastFields).orElse(fieldFromAgg).getOrElse {
-      if (fastFields.nonEmpty) {
-        val numericFastField = fastFields.find { fieldName =>
-          partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
-        }
-        numericFastField.getOrElse(fastFields.head)
-      } else {
-        partition.schema.fields
-          .find(f => numericTypes.contains(f.dataType))
-          .orElse(partition.schema.fields.find(_.dataType == StringType))
-          .map(_.name)
-          .getOrElse(
-            throw new IllegalArgumentException(
-              "COUNT(*) aggregation requires at least one fast field. " +
-                "Please configure a fast field using spark.indextables.indexing.fastfields."
-            )
-          )
-      }
-    }
-  }
 }
 
 /**
@@ -534,9 +498,11 @@ class MultiSplitSimpleAggregateColumnarReader(
             result += ((aggName, new io.indextables.tantivy4java.aggregation.CountAggregation(aggName, fieldName)))
 
           case _: CountStar =>
-            val selectedField = selectCountStarField()
-            val aggName       = s"count_star_agg_$index"
-            result += ((aggName, new io.indextables.tantivy4java.aggregation.CountAggregation(aggName, selectedField)))
+            val aggName = s"count_star_agg_$index"
+            result += ((
+              aggName,
+              SimpleAggregateCountStar.nativeAggregation(aggName, partition.schema, partition.splits.toSeq)
+            ))
 
           case sum: Sum =>
             val fieldName = extractFieldName(sum.column)
@@ -595,39 +561,4 @@ class MultiSplitSimpleAggregateColumnarReader(
     if (column.getClass.getSimpleName == "FieldReference") column.toString
     else io.indextables.spark.util.ExpressionUtils.extractFieldName(column)
 
-  private def selectCountStarField(): String = {
-    val numericTypes: Set[DataType] =
-      Set(IntegerType, LongType, FloatType, DoubleType, DateType, TimestampType, BooleanType)
-
-    val fastFields = EnhancedTransactionLogCache.getDocMappingMetadata(partition.splits.head).fastFields
-    if (fastFields.contains("__pq_file_hash")) return "__pq_file_hash"
-    if (fastFields.contains("__pq_row_in_file")) return "__pq_row_in_file"
-
-    val fieldFromAgg = partition.aggregation.aggregateExpressions.collectFirst {
-      case sum: Sum     => Some(extractFieldName(sum.column))
-      case min: Min     => Some(extractFieldName(min.column))
-      case max: Max     => Some(extractFieldName(max.column))
-      case count: Count => Some(extractFieldName(count.column))
-    }.flatten
-
-    SimpleAggregateEmptyResult.nonNullableFastField(partition.schema, fastFields).orElse(fieldFromAgg).getOrElse {
-      if (fastFields.nonEmpty) {
-        val numericFastField = fastFields.find { fieldName =>
-          partition.schema.fields.find(_.name == fieldName).exists(f => numericTypes.contains(f.dataType))
-        }
-        numericFastField.getOrElse(fastFields.head)
-      } else {
-        partition.schema.fields
-          .find(f => numericTypes.contains(f.dataType))
-          .orElse(partition.schema.fields.find(_.dataType == StringType))
-          .map(_.name)
-          .getOrElse(
-            throw new IllegalArgumentException(
-              "COUNT(*) aggregation requires at least one fast field. " +
-                "Please configure a fast field using spark.indextables.indexing.fastfields."
-            )
-          )
-      }
-    }
-  }
 }
