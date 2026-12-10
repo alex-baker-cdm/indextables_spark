@@ -82,7 +82,7 @@ class Delivery:
         path = self.state.work / filename
         active = json.loads(path.read_text()) if path.exists() else {}
         now = datetime.now(timezone.utc)
-        current = {event["id"]: event for event in events}
+        current = {event["id"]: event for event in events if self.dry_run or not self.historical_incident(event)}
         for ident, event in current.items():
             previous = active.get(ident)
             if not previous or now - datetime.fromisoformat(previous["sent_at"]) >= timedelta(hours=6):
@@ -95,3 +95,10 @@ class Delivery:
                                  [ident, active[ident]["sent_at"]])
                 del active[ident]
         self.state.write_snapshot(filename, active)
+
+    @staticmethod
+    def historical_incident(event):
+        if event["kind"] != "payment_failure_spike":
+            return False
+        detail = json.loads(event["detail"])
+        return detail.get("day") == "2026-01-14" and detail.get("planted") is True

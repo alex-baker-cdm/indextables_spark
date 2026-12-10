@@ -71,6 +71,28 @@ class WatcherTest(unittest.TestCase):
             self.assertTrue(resolved["planted"])
             self.assertEqual([row["kind"] for row in state.recent("AGENT_EVENTS")], [kind, "resolved"])
 
+    def test_live_delivery_skips_only_the_historical_planted_anomaly(self):
+        with TemporaryDirectory() as directory, patch("delivery.subprocess.check_output", return_value="test-commit"):
+            state = AgentState(Path(directory), "fixture", {})
+            service = SimpleNamespace(agent=lambda: state, args=SimpleNamespace(source="fixture", index_build="0.5.5"))
+            delivery = Delivery(service, dry_run=True)
+            delivery.dry_run = False
+            delivery.url = "https://example.invalid"
+            delivery.send = Mock(return_value=True)
+            kind = "payment_failure_spike"
+            old = state.find_event(kind, "old", "warning", "investigate", {"day": "2026-01-14", "planted": True})
+            live = state.find_event(kind, "new", "warning", "investigate", {"day": "2026-01-15", "planted": True})
+            mismatch = state.find_event("search_parity_mismatch", "route", "warning", "open_bug",
+                                        {"route": "text/parquet_only", "index_rows": 0, "raw_rows": 480})
+            delivery.update([old, mismatch], {kind, mismatch["kind"]})
+            payload, = delivery.send.call_args.args
+            self.assertEqual(payload["type"], "route_parity_mismatch")
+            self.assertEqual(payload["title"], "text/parquet_only: 0 vs 480 matching event IDs (IndexTables vs raw Parquet)")
+            self.assertFalse(payload["planted"])
+            delivery.update([old, mismatch, live], {kind, mismatch["kind"]})
+            self.assertTrue(delivery.send.call_args.args[0]["planted"])
+            self.assertEqual(delivery.send.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
