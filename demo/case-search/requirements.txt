@@ -1,0 +1,5 @@
+boto3==1.44.22
+duckdb==1.4.4
+pyspark==3.5.3
+PyYAML==6.0.3
+snowflake-connector-python==4.2.0

@@ -1,0 +1,15 @@
+structured: snowflake
+text: indextables
+summary: structured
+index_mode: text
+prewarm: false
+scope_timeout_search: false
+fastfields: hybrid
+snowflake_result_cache: false
+duckdb_threads: 1
+queries_per_day: 10000
+hourly_usd:
+  like: 0.12
+  optimized: 0.12
+  indextables: 0.24
+  structured: 0.12

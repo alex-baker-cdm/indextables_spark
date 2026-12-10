@@ -1,0 +1,17 @@
+[Unit]
+Description=Capital One demo measurement and event delivery
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=capone-demo
+WorkingDirectory=/opt/capone-demo/demo/case-search
+EnvironmentFile=/etc/capone-demo.env
+ExecStart=/opt/capone-demo/.venv/bin/python case_search.py --work /var/lib/capone-demo --jar /opt/capone-demo/indextables.jar watch --interval 60
+StateDirectory=capone-demo
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

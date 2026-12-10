@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Payment platform · Devin watch</title>
+<style>
+  body{margin:0;padding:2rem;font:18px/1.5 system-ui,sans-serif;color:#17233a;background:#f1f5f9}
+  h1,h2,p{margin:.35rem 0 1rem} h2{font-size:1.2rem} header{margin-bottom:1.4rem}
+  main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+  @media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+  section{border:1px solid #cbd5e1;border-radius:12px;padding:1rem;background:white}
+  .wide{grid-column:1/-1} table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
+  td,th{border-bottom:1px solid #e2e8f0;padding:.4rem;vertical-align:top} .warning{color:#9a3412;font-weight:bold}
+  .good{color:#166534} .muted{color:#475569} svg{display:block;width:100%;height:auto}
+  a{color:#1d4ed8} li{margin-bottom:.5rem} #summary td:first-child{white-space:nowrap}
+</style>
+<style>
+  .lead-row{display:inline-grid;grid-template-columns:16rem 7rem 7rem auto;gap:1rem}
+  .ruled-out{color:#92400e}
+  @media(max-width:760px){.lead-row{display:inline-flex;flex-wrap:wrap}}
+</style>
+<header><p class="muted">Synthetic payment events · Capital One demo</p>
+<h1>C1 demo prep</h1>
+<p id="status" aria-live="polite">Connecting to the watcher…</p></header>
+<main>
+<section><h2>Latest daily payment summary</h2><div id="summary"></div></section>
+<section><h2>Search parity and reconciliation</h2><div id="parity"></div></section>
+<section class="wide"><h2>Probe p95 over time</h2><p>Summary: Snowflake daily payment rollup. IndexTables: uncapped text search for “processor timeout”; separate from the scoped parity check. The rolling p95 uses up to 20 successful probes.</p><div id="telemetry"></div></section>
+<section class="wide"><h2>Platform events and Devin decisions</h2><label><input id="show-rehearsals" type="checkbox"> Show rehearsals</label><ul id="timeline"></ul></section>
+<section class="wide"><h2>Measured optimization history</h2><div id="rounds"></div></section>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const format = new Intl.NumberFormat();
+const shortDay = value => new Intl.DateTimeFormat('en-US', {month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(value));
+function add(parent, tag, value, className) {
+  const node = document.createElement(tag);
+  node.textContent = value;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+function table(id, headers, rows) {
+  const target = el(id);
+  target.replaceChildren();
+  const t = add(target, 'table', '');
+  const head = add(add(t, 'thead', ''), 'tr', '');
+  headers.forEach(h => add(head, 'th', h));
+  const body = add(t, 'tbody', '');
+  rows.forEach(values => {
+    const row = add(body, 'tr', '');
+    values.forEach(value => {
+      const cell = add(row, 'td', Array.isArray(value) ? '' : value);
+      if (Array.isArray(value)) evidence(cell, value);
+    });
+  });
+}
+const pr = number => 'https://github.com/alex-baker-cdm/indextables_spark/pull/' + number;
+const session = id => 'https://devin-gtm.devinenterprise.com/sessions/devin-' + id;
+function evidence(parent, links) {
+  links.filter(([, href]) => /^https?:\/\//.test(href ?? '')).forEach(([label, href], index) => {
+    if (index) parent.append(' · ');
+    add(parent, 'a', label).href = href;
+  });
+}
+function charts(rows) {
+  const target = el('telemetry');
+  target.replaceChildren();
+  for (const type of ['probe_summary', 'probe_text']) {
+    const group = rows.filter(row => row.query_type === type);
+    if (!group.length) continue;
+    const good = group.filter(row => row.status === 'ok');
+    const values = good.map((row, i) => {
+      const sample = good.slice(0, i + 1).filter(r => r.config_hash === row.config_hash)
+        .slice(-20).map(r => r.latency_ms).sort((a,b) => a-b);
+      return sample[Math.ceil(.95 * sample.length) - 1];
+    });
+    add(target, 'p', group.at(-1).route + ' · rolling p95: ' + (values.length ? Math.round(values.at(-1)) + ' ms' : 'unavailable') +
+      ' · ' + (group.length - good.length) + ' errors / ' + group.length + ' probes');
+    if (values.length < 2) continue;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 600 100');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', group.at(-1).route + ' rolling p95 trend, oldest to newest');
+    const ceiling = Math.max(1, Math.ceil(Math.max(...values)));
+    const first = Date.parse(good[0].ts);
+    const last = Date.parse(good.at(-1).ts);
+    function chartNode(tag, attrs, text) {
+      const node = document.createElementNS(svg.namespaceURI, tag);
+      Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+      if (tag === 'text') node.setAttribute('font-size', '8');
+      if (text) node.textContent = text;
+      svg.append(node);
+      return node;
+    }
+    chartNode('path', {d:'M 64 16 V 60 H 596', fill:'none', stroke:'currentColor'});
+    chartNode('text', {x:58,y:19,'text-anchor':'end'}, ceiling + ' ms');
+    chartNode('text', {x:58,y:63,'text-anchor':'end'}, '0 ms');
+    chartNode('text', {x:64,y:81}, pacific.format(first));
+    chartNode('text', {x:330,y:81,'text-anchor':'middle'}, 'Time (PT)');
+    chartNode('text', {x:596,y:81,'text-anchor':'end'}, pacific.format(last));
+    const line = document.createElementNS(svg.namespaceURI, 'polyline');
+    line.setAttribute('points', values.map((v, i) => [
+      64 + 532 * (last > first ? (Date.parse(good[i].ts) - first) / (last - first) : i / (values.length - 1)),
+      60 - v * 44 / ceiling,
+    ].join(',')).join(' '));
+    line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#1d4ed8'); line.setAttribute('stroke-width', '2');
+    svg.append(line); target.append(svg);
+  }
+}
+const pacific = new Intl.DateTimeFormat('en-US', {
+  timeZone:'America/Los_Angeles', month:'short', day:'numeric', hour:'numeric', minute:'2-digit',
+});
+const displayTime = ts => pacific.format(new Date(ts)) + ' PT';
+const pacificClock = new Intl.DateTimeFormat('en-US', {
+  timeZone:'America/Los_Angeles', hour:'numeric', minute:'2-digit', second:'2-digit',
+});
+const timelineOrder = (a,b) => Date.parse(b.ts) - Date.parse(a.ts);
+const eventName = kind => ({
+  payment_failure_spike:'Payment failure spike', search_parity_mismatch:'Search parity',
+  payment_reconciliation_mismatch:'Payment reconciliation', query_error_rate:'Probe errors',
+  query_latency_regression:'Probe latency',
+})[kind] ?? kind.replaceAll('_', ' ');
+
+function describeStep(row) {
+  const d = row.detail;
+  if (!row.kind) return (({dispatch:'Investigators dispatched', conclusion:'Conclusion', open_bug:'Decision: open bug'})[row.action] ?? row.action)
+    + ': ' + row.reason;
+  if (row.kind === 'optimization_enabled') return d.title;
+  if (row.kind === 'payment_failure_spike') return (d.planted ? 'Planted incident: ' : '') +
+    format.format(d.failed) + ' failures / ' + format.format(d.attempted) + ' payments (' + (100*d.failure_rate).toFixed(2) + '%)';
+  if (row.kind === 'search_parity_mismatch') return d.index_rows + ' vs ' + d.raw_rows + ' matching event IDs (IndexTables vs raw Parquet)';
+  if (row.kind !== 'resolved') return eventName(row.kind);
+  const m = d.measurements;
+  if (m?.cleared_by === 'reset') return 'Cleared by reset · ' + m.failed + ' failures / ' + m.attempted + ' payments';
+  if (m?.parity) return 'Resolved · ' + m.index_rows + ' vs ' + m.raw_rows + ' matching event IDs; identical ID sets';
+  if (m?.failure_rate != null) return 'Resolved · ' + format.format(m.failed) + ' failures / ' + format.format(m.attempted) + ' payments';
+  if (m?.latency_ms != null) return 'Resolved · ' + Math.round(m.latency_ms) + ' ms (threshold ' + Math.round(m.threshold_ms) + ' ms)';
+  if (m?.reconciles) return 'Resolved · Payment counts reconcile';
+  if (m?.probes) return 'Resolved · ' + m.errors.length + ' errors / ' + m.probes + ' probes';
+  return 'Resolved';
+}
+
+function stepLinks(row) {
+  if (row.session) return [['Session', row.session], ['Evidence', row.link]];
+  if (row.detail?.link) return [['Evidence', row.detail.link]];
+  if (!row.link) return [];
+  if (!row.link.startsWith('{')) return [['Evidence', row.link]];
+  const {links, sessions} = JSON.parse(row.link);
+  return [...links.map((href,i) => ['Evidence ' + (i+1), href]),
+    ...sessions.map((href,i) => ['Lead ' + (i+1) + ' session', href])];
+}
+const leadNames = ['Routing configuration release', 'Processor timeout', 'Retry queue'];
+function matchCount(row) {
+  const match = row.summary.match(/(?:uncapped raw count:\s*|\b)([\d,]+)\s+(?:[\w -]+ )?matches\b|uncapped raw count:\s*([\d,]+)\b/i);
+  return row.matches ?? (match ? Number((match[1] ?? match[2]).replaceAll(',', '')) : null);
+}
+function investigationStatus(history, opening, newest) {
+  const dispatch = history.find(row => row.action === 'dispatch');
+  if (!dispatch) return describeStep(newest);
+  const findings = history.filter(row => row.verdict);
+  const conclusion = history.find(row => row.action === 'conclusion');
+  const confirmed = findings.find(row => row.verdict === 'confirmed');
+  if (conclusion) {
+    if (!confirmed) return 'Investigation concluded';
+    const matches = matchCount(confirmed);
+    const cause = confirmed.lead === 1 ? 'bank routing release' : leadNames[confirmed.lead - 1].toLowerCase();
+    return 'Cause found: ' + cause + (matches != null && opening?.detail.failed != null
+      ? ' (' + format.format(matches) + ' of ' + format.format(opening.detail.failed) + ' failures)' : '');
+  }
+  if (newest.kind === 'resolved') return describeStep(newest);
+  const total = stepLinks(dispatch).filter(([name]) => name.endsWith(' session')).length;
+  const reported = new Set(findings.map(row => row.lead)).size;
+  return total ? (reported === total ? 'Findings complete, awaiting conclusion' : total + ' investigators running')
+    + ', ' + reported + ' of ' + total + ' reported' : 'Investigators dispatched';
+}
+function renderFinding(parent, row) {
+  const detail = add(parent, 'details', '');
+  const head = add(add(detail, 'summary', ''), 'span', '', 'lead-row');
+  add(head, 'span', leadNames[row.lead - 1]);
+  add(head, 'span', row.verdict === 'confirmed' ? 'Confirmed' : 'Ruled out', row.verdict === 'confirmed' ? 'good' : 'ruled-out');
+  const count = matchCount(row);
+  add(head, 'span', count == null ? '—' : format.format(count) + ' matches');
+  evidence(head, [['Session', row.session]]);
+  add(detail, 'p', displayTime(row.ts) + ' · ' + row.summary.replace(/^(?:Confirmed|Ruled out):\s*/i, ''));
+  if (row.link) evidence(detail, [['Evidence', row.link]]);
+  return detail;
+}
+
+function renderTimeline(data) {
+  const timeline = el('timeline');
+  const expanded = new Set([...timeline.querySelectorAll('details[data-thread][open]')].map(row => row.dataset.thread));
+  const expandedFindings = new Set([...timeline.querySelectorAll('details[data-finding][open]')].map(row => row.dataset.finding));
+  const olderOpen = !!timeline.querySelector('details[data-older-rehearsals][open]');
+  const flags = (data.rehearsals ?? []).filter(row => row.rehearsal);
+  const marked = (ident, ts) => flags.some(row => row.event_id === ident && (!row.ts || Date.parse(row.ts) === Date.parse(ts)));
+  const byIncident = new Map();
+  function append(key, row) {
+    if (!byIncident.has(key)) byIncident.set(key, []);
+    byIncident.get(key).push(row);
+  }
+  for (const row of data.events) {
+    const detail = JSON.parse(row.detail);
+    const key = detail.original ?? row.id;
+    append(key, {...row, detail});
+  }
+  for (const row of [...data.decisions, ...(data.findings ?? [])]) {
+    if (row.action !== 'rehearsal') append(row.event_id, row);
+  }
+  const threads = [];
+  function addThread(key, history, rehearsal) {
+    if (!history.length) return;
+    const newest = history.at(-1);
+    const opening = history.find(row => row.kind && row.kind !== 'resolved');
+    threads.push({key, history, newest, opening, rehearsal});
+  }
+  for (const [key, rows] of byIncident) {
+    rows.sort((a,b) => -timelineOrder(a,b));
+    const kickoff = row => row.kind === 'payment_failure_spike' && row.detail.planted && row.detail.release;
+    const wholeRehearsal = flags.some(flag => flag.event_id === key && !flag.ts);
+    if (rows.some(kickoff)) {
+      let run = [];
+      function finish() {
+        const opening = run.find(kickoff);
+        addThread(opening ? key + ':' + opening.ts : key, run,
+          wholeRehearsal || !!opening && marked(key, opening.ts));
+      }
+      for (const row of rows) {
+        if (kickoff(row)) {
+          finish();
+          run = [];
+        }
+        run.push(row);
+      }
+      finish();
+    } else {
+      const rehearsal = row => wholeRehearsal || marked(row.id ?? key, row.ts);
+      addThread(key, rows.filter(row => !rehearsal(row)), false);
+      addThread(key + ':rehearsal', rows.filter(rehearsal), true);
+    }
+  }
+  const show = el('show-rehearsals').checked;
+  function renderStep(parent, row) {
+    if (row.verdict) {
+      const detail = renderFinding(parent, row);
+      detail.dataset.finding = row.event_id + ':' + row.lead + ':' + row.ts;
+      detail.open = expandedFindings.has(detail.dataset.finding);
+      return;
+    }
+    const timestamp = add(parent, 'time', displayTime(row.ts), 'muted');
+    timestamp.dateTime = row.ts;
+    add(parent, 'span', ' · ' + describeStep(row));
+    const links = stepLinks(row);
+    if (links.length) evidence(add(parent, 'span', ' · '), links);
+  }
+  timeline.replaceChildren();
+  threads.sort((a,b) => timelineOrder(a.newest,b.newest));
+  function renderThread(parent, {key, newest, opening, history, rehearsal}) {
+      const item = add(parent, 'li', '');
+      const thread = add(item, 'details', '');
+      thread.dataset.thread = key;
+      thread.open = expanded.has(key);
+      thread.title = key;
+      const d = opening?.detail ?? newest.detail?.measurements;
+      const label = opening?.kind === 'optimization_enabled' ? null : opening
+        ? eventName(opening.kind) + (d?.day ? ' · ' + d.product + ', ' + shortDay(d.day) : d?.route ? ' · ' + d.route : '')
+        : newest.detail?.kind ? eventName(newest.detail.kind) : 'Investigation';
+      const summary = add(thread, 'summary', '');
+      const timestamp = add(summary, 'time', displayTime(newest.ts), 'muted');
+      timestamp.dateTime = newest.ts;
+      add(summary, 'span', ' · ' + (label ? label + ' — ' : '') + investigationStatus(history, opening, newest) +
+        (rehearsal ? ' (rehearsal)' : ''));
+      const steps = add(thread, 'ul', '');
+      for (const row of history.filter(row => !row.verdict && row.action !== 'conclusion' && row.kind !== 'resolved')) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => row.verdict).sort((a,b) => a.lead - b.lead)) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => row.action === 'conclusion')) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => row.kind === 'resolved')) renderStep(add(steps, 'li', ''), row);
+  }
+  const rehearsals = threads.filter(thread => thread.rehearsal);
+  const latest = show && (rehearsals.find(thread => thread.history.some(row => row.kind === 'resolved')) ?? rehearsals[0]);
+  for (const thread of threads) {
+    if (!thread.rehearsal || thread === latest) renderThread(timeline, thread);
+  }
+  const older = rehearsals.filter(thread => thread !== latest);
+  if (show && older.length) {
+    const details = add(add(timeline, 'li', ''), 'details', '');
+    details.dataset.olderRehearsals = '';
+    details.open = olderOpen;
+    add(details, 'summary', 'Older rehearsals (' + older.length + ')');
+    const list = add(details, 'ul', '');
+    for (const thread of older) renderThread(list, thread);
+  }
+}
+let lastStatus;
+el('show-rehearsals').addEventListener('change', () => { if (lastStatus) renderTimeline(lastStatus); });
+function render(data) {
+  lastStatus = data;
+  const w = data.watcher;
+  const build = w?.index_build?.startsWith('13055d1') ? '0.5.5 + PR #3 fix (13055d1)' : w?.index_build;
+  el('status').textContent = (data.store === 'snowflake' ? 'Snowflake' : 'DuckDB stand-in') +
+    (w ? ' · IndexTables ' + build + ' · Last check ' + pacificClock.format(new Date(w.ts)) + ' PT' : ' · Waiting for first watcher tick');
+  const payments = (w?.summaries ?? []).filter(row => row[2] === 'payments');
+  const day = payments.at(-1)?.[0];
+  table('summary', ['Day', 'Product', 'Payments', 'Failed', 'Rate'], payments.filter(row => row[0] === day)
+    .map(row => [shortDay(row[0]), row[1], format.format(row[3]), format.format(row[4]), (100 * row[5]).toFixed(2) + '%']));
+  for (const row of el('summary').querySelectorAll('tbody tr')) {
+    if (w?.planted_release?.day === day && row.cells[1].textContent === 'bank') row.className = 'warning';
+  }
+  if (w?.planted_release) add(el('summary'), 'p', 'Planted incident: bank routing release · ' + w.planted_release.day, 'warning');
+  evidence(add(el('summary'), 'p', ''), [
+    ['January 14 timeout fix (PR #2)', pr(2)],
+    ['Investigator 1', session('9b33b4c9ed3a4b42bf33b4621c3dad4e')],
+    ['Investigator 2', session('c70b2906da9445f9b5fc29bd0659ab79')],
+    ['Investigator 3', session('4d1475e8aa7e42c9be92d657464c62ec')],
+  ]);
+  table('parity', ['Index route', 'Matching event IDs: IndexTables / raw Parquet', 'Status'], (w?.parity ?? [])
+    .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
+  if (w?.parity?.length) el('parity').prepend(add(el('parity'), 'p', 'Probe: ' + w.parity[0].query));
+  evidence(add(el('parity'), 'p', ''), [
+    ['PARQUET_ONLY timestamp ranges: standalone and top-level AND fixed; OR/NOT can return wrong rows (PR #3)', pr(3)],
+    ['Fix session', session('2779806fabe04a71aa1c69bab2ae752e')],
+    ['Split pruning and skipped-files counter (PR #6)', pr(6)],
+    ['Global pushed COUNT(*) and standalone COUNT(column): 0, not NULL, on no matches (PR #9, found while profiling the benchmark)', pr(9)],
+  ]);
+  if (w) {
+    add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
+      w.reconciliation.length ? w.reconciliation.length + ' count mismatches' : 'Payments reconcile by day and product',
+      w.reconciliation?.length === 0 ? 'good' : 'warning');
+    if (w.selected_route_blocked) add(el('parity'), 'p', 'Selected route blocked by parity check.', 'warning');
+  }
+  charts(data.telemetry);
+  renderTimeline(data);
+  const candidates = {'optimized.yaml':'Structured full-text comparator', 'scoped-timeout-search.yaml':'Scoped timeout search',
+    'parquet-fastfields.yaml':'Parquet fast fields', 'prewarm-index.yaml':'Prewarm IndexTables', 'snowflake-result-cache.yaml':'Snowflake result cache'};
+  const inconclusive = row => row.kept && ['optimized.yaml', 'scoped-timeout-search.yaml'].includes(row.candidate);
+  const roundPriority = row => inconclusive(row) ? 3 : row.kept ? (row.candidate === 'reuse-index-plan.yaml' ? 0 : 1) : 2;
+  const rounds = [...data.rounds].sort((a,b) => roundPriority(a) - roundPriority(b)).map(row => [
+    row.candidate === 'reuse-index-plan.yaml' ? [['Plan reuse (PR #5)', pr(5)]] : (candidates[row.candidate] ?? row.candidate),
+    row.candidate === 'reuse-index-plan.yaml' ? 'p50: 581 → 115 ms · p95: 797 → 142 ms (30 samples per path)'
+      : row.before_p95 == null ? '—' : 'p95: ' + Math.round(row.before_p95) + ' → ' + Math.round(row.after_p95) + ' ms',
+    inconclusive(row) ? 'Kept at no estimated cost increase; latency improvement not established (9 samples per run).'
+      : (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason,
+  ]);
+  rounds.unshift([
+    [['Transaction-log listing reuse (PR #7)', pr(7)]],
+    'PARQUET_ONLY p50: 664 → 400 ms · p95: 985 → 559 ms (20M rows, 40 runs per config)',
+    'Kept: On this plan, reusing unfiltered split metadata cuts native transaction-log listings from 4 to 2 per fresh scan.',
+  ], [
+    [['Snowflake session reuse (PR #10)', pr(10)]],
+    '/api/status p50: 4,262 → 667 ms · p95: 5,341 → 1,154 ms (30 requests per path)',
+    'Kept: Reusing the Snowflake session avoids reconnecting and reinitializing state on each dashboard refresh.',
+  ], [
+    [['Index mode for count aggregates (PR #8)', pr(8)]],
+    'Cold checksum p50: 21.3 s HYBRID vs 3.5 s DISABLED (23 GB, 55M rows on EMR)',
+    'Recommendation: For cold checksum workloads using IndexTables, consider FASTFIELDS MODE DISABLED. Profiling the earlier 93 s aggregate found fast-field preparation dominated; DISABLED uses a larger index (3.72 GB vs 3.08 GB in HYBRID).',
+  ]);
+  const firstRejected = rounds.findIndex(row => row[2].startsWith('Rejected:'));
+  rounds.splice(firstRejected < 0 ? rounds.length : firstRejected, 0, [
+    [['Split pruning (PR #6)', pr(6)]],
+    '20M-row PARQUET_ONLY fixture, 40 runs per config: p50 worsened 611 → 662 ms; p95 improved 731 → 706 ms.',
+    'Pruning cuts planned daily splits from 14 to 1 and fixes the dataSkippedFiles counter (0 → 13).',
+  ]);
+  table('rounds', ['Candidate', 'Before → after', 'Result'], rounds);
+  const benchmark = add(el('rounds'), 'p', '');
+  evidence(benchmark, [['Realistic-text EMR benchmark (PR #8)', pr(8)]]);
+  benchmark.append(' · On 23 GB, IndexTables HYBRID vs plain Spark: rare phrase p50 8.0 vs 16.9 s cold (55 MB vs 22.6 GB read), 0.39 vs 14.3 s warm. Spark wins the cold aggregates.');
+}
+async function refresh() {
+  try {
+    const result = await fetch('/api/status');
+    if (!result.ok) throw Error();
+    render(await result.json());
+  } catch { el('status').textContent = 'Unable to read demo state · retrying'; }
+  setTimeout(refresh, 10000);
+}
+refresh();
+</script>
+</html>
