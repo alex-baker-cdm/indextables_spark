@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from agent_state import utc_now
-from engines import credentials
+from engines import credentials, parity_scope
 
 
 REPO = "https://github.com/alex-baker-cdm/indextables_spark"
@@ -39,6 +39,9 @@ class Delivery:
         if event_type == "route_parity_mismatch":
             title = (f"{measurements['route']}: {measurements['index_rows']} vs "
                      f"{measurements['raw_rows']} matching event IDs (IndexTables vs raw Parquet)")
+            scope = parity_scope(self.service.args.source)
+            measurements["query"] = scope
+            title += f" — {scope}"
             evidence.append({"label": "IndexTables timestamp-range fix", "url": f"{REPO}/pull/3"})
         if event_type == "summary_anomaly" and measurements.get("day") == "2026-01-14":
             evidence.append({"label": "January 14 investigation and replay", "url": f"{REPO}/pull/2"})

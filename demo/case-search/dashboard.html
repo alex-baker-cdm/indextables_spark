@@ -97,7 +97,11 @@ function render(data) {
     const item = add(timeline, 'li', text);
     if (row.kind) {
       const d = JSON.parse(row.detail);
-      if (row.kind === 'search_parity_mismatch') add(item, 'p', d.route + ': ' + d.index_rows + ' vs ' + d.raw_rows + ' matching event IDs (IndexTables vs raw Parquet)', 'warning');
+      if (row.kind === 'search_parity_mismatch') {
+        add(item, 'p', d.route + ': ' + d.index_rows + ' vs ' + d.raw_rows + ' matching event IDs (IndexTables vs raw Parquet)', 'warning');
+        const scope = d.query === 'processor timeout · 2026-01-14 · card' ? (w?.parity?.[0]?.query ?? d.query) : d.query;
+        if (scope) add(item, 'p', 'Probe: ' + scope);
+      }
       if (d.planted) add(item, 'p', 'Planted payment incident · ' + d.day + ' · ' + d.product, 'warning');
     }
     if (row.link && /^https?:\/\//.test(row.link)) { const link = add(item, 'a', 'Evidence'); link.href = row.link; }
