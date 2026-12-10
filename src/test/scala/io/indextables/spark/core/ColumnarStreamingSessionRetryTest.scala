@@ -17,6 +17,7 @@
 
 package io.indextables.spark.core
 
+import io.indextables.spark.util.ConfigNormalization
 import org.scalatest.funsuite.AnyFunSuite
 
 class ColumnarStreamingSessionRetryTest extends AnyFunSuite {
@@ -70,6 +71,28 @@ class ColumnarStreamingSessionRetryTest extends AnyFunSuite {
       }
       assert(thrown eq error)
       assert(calls == 1)
+    }
+  }
+
+  test("honors retry attempt precedence across differently cased configuration keys") {
+    val key           = "spark.indextables.read.streamingStart.maxAttempts"
+    val hadoopOptions = Map("spark.indextables.read.streamingstart.maxattempts" -> "1")
+    val sparkOptions  = Map(key -> "2")
+    val readOptions   = Map("spark.indextables.read.streamingstart.maxattempts" -> "3")
+
+    Seq(
+      ConfigNormalization.mergeWithPrecedence(hadoopOptions, sparkOptions)              -> 2,
+      ConfigNormalization.mergeWithPrecedence(hadoopOptions, sparkOptions, readOptions) -> 3
+    ).foreach {
+      case (config, expectedAttempts) =>
+        var calls = 0
+        intercept[RuntimeException] {
+          ColumnarPartitionReader.startStreamingSession("test.split", config) {
+            calls += 1
+            throw new RuntimeException(droppedConnection)
+          }
+        }
+        assert(calls == expectedAttempts)
     }
   }
 }

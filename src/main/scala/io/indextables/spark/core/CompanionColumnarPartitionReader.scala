@@ -18,7 +18,6 @@
 package io.indextables.spark.core
 
 import java.io.IOException
-import java.util.Locale
 
 import scala.jdk.CollectionConverters._
 import scala.util.Try
@@ -47,13 +46,12 @@ import io.indextables.spark.metrics.{
 import io.indextables.spark.search.SplitSearchEngine
 import io.indextables.spark.sync.DistributedSourceScanner
 import io.indextables.spark.transaction.AddAction
+import io.indextables.spark.util.ConfigNormalization.StreamingStartMaxAttempts
 import io.indextables.tantivy4java.split.SplitSearcher
 import org.slf4j.LoggerFactory
 
 object ColumnarPartitionReader {
-  private val logger         = LoggerFactory.getLogger(classOf[ColumnarPartitionReader])
-  private val maxAttemptsKey = "spark.indextables.read.streamingStart.maxAttempts"
-  private val lowerKey       = maxAttemptsKey.toLowerCase(Locale.ROOT)
+  private val logger = LoggerFactory.getLogger(classOf[ColumnarPartitionReader])
 
   private def isDroppedConnection(error: RuntimeException): Boolean =
     Option(error.getMessage).exists { message =>
@@ -65,8 +63,7 @@ object ColumnarPartitionReader {
 
   private[core] def startStreamingSession[T](splitPath: String, config: Map[String, String])(start: => T): T = {
     val maxAttempts = config
-      .get(lowerKey)
-      .orElse(config.get(maxAttemptsKey))
+      .get(StreamingStartMaxAttempts)
       .flatMap(value => Try(value.toInt).toOption)
       .filter(attempts => attempts >= 1 && attempts <= 10)
       .getOrElse(3)
