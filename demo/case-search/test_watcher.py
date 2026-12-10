@@ -96,6 +96,31 @@ class WatcherTest(unittest.TestCase):
             self.assertTrue(delivery.send.call_args.args[0]["planted"])
             self.assertEqual(delivery.send.call_count, 2)
 
+    def test_parity_resolution_requires_current_passing_evidence_for_the_same_route(self):
+        with TemporaryDirectory() as directory:
+            state = AgentState(Path(directory), DEFAULT_SOURCE, {})
+            args = SimpleNamespace(source=DEFAULT_SOURCE, index_build="0.5.5")
+            delivery = Delivery(SimpleNamespace(agent=lambda: state, args=args), dry_run=True)
+            opening = {"route": "text/parquet_only", "index_rows": 0, "raw_rows": 480,
+                       "parity": False, "index_build": args.index_build}
+            kind = "search_parity_mismatch"
+            event = state.event(kind, "warning", "open_bug", opening, opening["route"])
+            delivery.update([event], {kind})
+            args.index_build = "13055d1b"
+            passing = {**opening, "index_rows": 480, "parity": True, "index_build": args.index_build}
+            delivery.update([], {kind}, [{**passing, "route": "text/hybrid"}, opening])
+            outbox = state.work / "webhook-outbox.jsonl"
+            self.assertEqual(len(outbox.read_text().splitlines()), 1)
+            delivery.update([], {kind}, [passing])
+            delivery.update([], {kind}, [passing])
+            _, resolved = map(json.loads, outbox.read_text().splitlines())
+            self.assertEqual(resolved["type"], "resolved")
+            self.assertEqual(resolved["dedup_key"], event["id"])
+            self.assertEqual(resolved["measurements"], {**passing, "query": resolved["measurements"]["query"]})
+            self.assertEqual(resolved["indextables_jar"], args.index_build)
+            self.assertEqual(json.loads(state.recent("AGENT_EVENTS")[-1]["detail"])["measurements"],
+                             resolved["measurements"])
+
 
 if __name__ == "__main__":
     unittest.main()
