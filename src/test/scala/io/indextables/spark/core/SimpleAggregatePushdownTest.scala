@@ -36,12 +36,15 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
 
       withTempPath { source =>
         withTempPath { index =>
-          val data = createTestData().withColumn("payment_id", col("score").cast("long")).coalesce(1)
+          val data = createTestData()
+            .withColumn("payment_id", col("score").cast("long"))
+            .withColumn("optional_score", when(col("score") =!= 10, col("score")))
+            .coalesce(1)
           data.write.mode(SaveMode.Overwrite).parquet(source)
           if (layout == "regular")
             data.write
               .format(INDEXTABLES_FORMAT)
-              .option("spark.indextables.indexing.fastfields", "score,rating,payment_id")
+              .option("spark.indextables.indexing.fastfields", "score,rating,payment_id,optional_score")
               .mode(SaveMode.Overwrite)
               .save(index)
           else
@@ -90,6 +93,25 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
               val pruned = checksum(indexed, "score < 0")
               pruned.collect().toSeq shouldBe checksum(raw, "score < 0").collect().toSeq
               countIsNull(pruned) shouldBe false
+
+              val countMismatches =
+                Seq("payment_id = 11" -> 0L, "payment_id = 10" -> 0L, "payment_id = 20" -> 1L, "score < 0" -> 0L)
+                  .collect {
+                    case (filter, expectedCount) if {
+                          def countColumn(df: DataFrame): DataFrame =
+                            df.where(filter).selectExpr("COUNT(optional_score)")
+                          val counted = countColumn(indexed)
+                          counted.queryExecution.executedPlan.toString should include(
+                            "IndexTables4SparkSimpleAggregateScan"
+                          )
+                          val rawCount = countColumn(raw)
+                          rawCount.collect().toSeq shouldBe Seq(Row(expectedCount))
+                          counted.collect().toSeq shouldBe rawCount.collect().toSeq
+                          countIsNull(counted) != countIsNull(rawCount)
+                        } =>
+                      filter
+                  }
+              countMismatches shouldBe empty
             }
           }
         }
