@@ -20,7 +20,9 @@ package io.indextables.spark.sync
 import java.io.File
 import java.nio.file.Files
 import java.sql.{Date, Timestamp}
+import java.time.Instant
 
+import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.functions.{avg, col, count, sum}
 
@@ -377,6 +379,80 @@ class LocalParquetSyncIntegrationTest
         spark.sql(query + " AND ts < TIMESTAMP '2026-01-15'").collect().map(_.getInt(0)).toSet shouldBe Set(2)
       } finally
         spark.catalog.dropTempView("companion_timestamp_range")
+    }
+  }
+
+  private def withTimestampRangeCompanion(test: (String, String) => Unit): Unit =
+    withTempPath { tempDir =>
+      val parquetPath = new File(tempDir, "parquet_split_bounds").getAbsolutePath
+      val indexPath   = new File(tempDir, "companion_split_bounds").getAbsolutePath
+      val setting     = "spark.sql.parquet.outputTimestampType"
+      val previous    = spark.conf.get(setting)
+      try {
+        Seq(
+          ("TIMESTAMP_MICROS", "(1, TIMESTAMP '2026-01-14 00:00:00.000001Z')"),
+          ("TIMESTAMP_MICROS", "(2, TIMESTAMP '2026-01-14 00:00:00.000002Z'), (3, TIMESTAMP '2026-01-14 00:00:00.000003Z')"),
+          ("TIMESTAMP_MILLIS", "(4, TIMESTAMP '2026-01-14 00:00:00.001Z')"),
+          ("INT96", "(5, TIMESTAMP '2026-01-14 00:00:00.000002Z')"),
+          ("TIMESTAMP_MICROS", "(6, CAST(NULL AS TIMESTAMP))")
+        ).foreach {
+          case (encoding, values) =>
+            spark.conf.set(setting, encoding)
+            spark.sql(s"SELECT id, ts, 'processor timeout' AS message FROM VALUES $values AS events(id, ts)")
+              .coalesce(1)
+              .write
+              .mode("append")
+              .parquet(parquetPath)
+        }
+      } finally spark.conf.set(setting, previous)
+
+      val result = spark.sql(
+        s"BUILD INDEXTABLES COMPANION FOR PARQUET '$parquetPath' INDEXING MODES ('message':'text') " +
+          s"FASTFIELDS MODE PARQUET_ONLY TARGET INPUT SIZE 1 AT LOCATION '$indexPath'"
+      ).collect()(0)
+      result.getString(2) shouldBe "success"
+      result.getInt(4) shouldBe 5
+      test(parquetPath, indexPath)
+    }
+
+  test("PARQUET_ONLY companion should persist complete footer timestamp bounds as epoch micros") {
+    withTimestampRangeCompanion { (_, indexPath) =>
+      val txLog = TransactionLogFactory.create(new Path(indexPath), spark)
+      try {
+        val files = txLog.listFiles()
+        val start = Instant.parse("2026-01-14T00:00:00Z").getEpochSecond * 1000000L
+        val bounds = files.map { file =>
+          val min = file.minValues.flatMap(_.get("ts"))
+          val max = file.maxValues.flatMap(_.get("ts"))
+          min.zip(max).map { case (lower, upper) => (lower.toLong - start, upper.toLong - start) }
+        }
+        bounds.flatten.toSet shouldBe Set((1L, 1L), (2L, 3L), (1000L, 1000L))
+        bounds.count(_.isEmpty) shouldBe 2
+      } finally txLog.close()
+    }
+  }
+
+  test("PARQUET_ONLY timestamp bounds should prune only nonmatching splits") {
+    withTimestampRangeCompanion { (_, indexPath) =>
+      spark.read
+        .format(io.indextables.spark.TestBase.INDEXTABLES_FORMAT)
+        .option("spark.indextables.read.mode", "complete")
+        .load(indexPath)
+        .createOrReplaceTempView("companion_split_bounds")
+      try {
+        val prefix = """SELECT id FROM companion_split_bounds
+                       |WHERE message INDEXQUERY '"processor timeout"'""".stripMargin
+        val inclusive = spark.sql(prefix +
+          " AND ts >= TIMESTAMP '2026-01-14 00:00:00.000002Z' AND ts < TIMESTAMP '2026-01-14 00:00:00.001Z'")
+        inclusive.collect().map(_.getInt(0)).toSet shouldBe Set(2, 3, 5)
+        val scan = inclusive.queryExecution.executedPlan.collectFirst { case batch: BatchScanExec => batch.scan }.get
+        val metrics = scan.reportDriverMetrics().map(metric => metric.name() -> metric.value()).toMap
+        metrics("resultFiles") shouldBe 3L
+
+        val exclusive = spark.sql(prefix +
+          " AND ts > TIMESTAMP '2026-01-14 00:00:00.000002Z' AND ts <= TIMESTAMP '2026-01-14 00:00:00.001Z'")
+        exclusive.collect().map(_.getInt(0)).toSet shouldBe Set(3, 4)
+      } finally spark.catalog.dropTempView("companion_split_bounds")
     }
   }
 
