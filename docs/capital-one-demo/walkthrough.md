@@ -1,17 +1,21 @@
-# Capital One demo — presenter walkthrough
+# Capital One demo — five-minute walkthrough
 
-Before sharing: use the [demo branch](https://github.com/alex-baker-cdm/indextables_spark/pull/1) with the planted incident and a configured demo shell in `demo/case-search` ([setup](../../demo/case-search/README.md#set-up-and-run)). Leave the original S3 fixture and Snowflake summaries intact.
+Run commands from `demo/case-search` in the [configured demo shell](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/README.md#set-up-and-run).
 
-| Beat | Show or run | Say |
-| --- | --- | --- |
-| 1. Start live | [TBD: verified kickoff for 15 Jan, dashboard URL and Bot run link]. | “I’ll add a new day of synthetic data with a planted payment incident. **C1 demo prep**, our long-running Devin Bot, will watch for it while we look at the setup.” |
-| 2. Show the setup | [Architecture diagram](architecture.png); `python case_search.py query summary`. | “Synthetic raw events live once in S3. Spark builds the IndexTables companion in S3 and sends only daily summaries to Snowflake. Snowflake shows what changed; IndexTables helps explain why.” |
-| 3. Show a completed investigation | `python case_search.py search-events 'processor timeout' --day 2026-01-14 --product card`; open the [rehearsed fix and replay](https://github.com/alex-baker-cdm/indextables_spark/pull/2). | “Devin ruled out the retry queue and gateway upgrade; the simulated gateway cut off 350 ms responses at 200 ms. Raising its timeout cleared the alert on replay without changing the simulated latency.” |
-| 4. Tune what’s slow | [Latency breakdown](../../demo/case-search/history/indextables-latency-breakdown.md); `python case_search.py round candidates/reuse-index-plan.yaml --history .local/history --output .local/round.json`. | “The profile pointed outside the index reader, so Devin tests reusing Spark’s query plan, not caching results. It checks result parity, warm p95 and estimated cost before keeping anything.” |
-| 5. Catch a real IndexTables bug | [TBD: dashboard parity probe and exact fixed-JAR command]; open [the regression and fix](https://github.com/alex-baker-cdm/indextables_spark/pull/3). | “The watcher’s date-filtered search found zero in PARQUET_ONLY versus twelve in raw Parquet. The local fix on Spark 3.5.3 returned all twelve, matching HYBRID record for record.” |
-| 6. Return to the Bot | [TBD: live alert and Bot evidence]; show `.local/round.json` and `.local/history/rounds.jsonl` for [TBD: optimization PR, p95 before/after, parity and decision]. | “The planted payment incident and the actual search bug are separate. Slow queries tell the Bot what to tune; a mismatch tells it where to investigate correctness.” |
-| 7. Show scale and hand off | [TBD: 200M EMR benchmark results link]; [local Spark results](../../demo/case-search/history/scale-benchmark.md) as backup. | “At 200M, the same Spark workload measured [TBD: named query and warm p95, Parquet scan vs IndexTables]. That’s not a Snowflake comparison. Now let’s turn from this non-security example to red teaming and Devin Security.” |
+1. **Start live** — [TBD: verified live kickoff command and dashboard URL].\
+   “The payment incident is planted; the IndexTables bug is real, and the Bot ‘C1 demo prep’ follows the evidence for both.”
+2. **Explain the setup** — [Open the diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/architecture.png).\
+   “Raw events stay in S3; Spark builds the IndexTables companion for event search and sends only daily summaries to Snowflake for alerts.”
+3. **Show a completed investigation** — [Open the Jan 14 evidence](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-fix-gateway-timeout/demo/case-search/history/incidents/2026-01-14-card-payments.md).\
+   “Snowflake flagged the spike, IndexTables found responses that exceeded the gateway timeout, and a replay verified the fix.”
+4. **Return to the Bot** — [TBD: live dashboard showing alert, parity probe and measured optimization].\
+   “The Bot ‘C1 demo prep’ uses slow queries to decide what to tune and mismatched results to decide what to investigate, then verifies changes with a rerun.”
+5. **Hand off** — [Open the IndexTables fix](https://github.com/alex-baker-cdm/indextables_spark/pull/3).\
+   “The timestamp fix took the local search from zero results to all twelve; next, we’ll turn from this non-security example to red teaming and Devin Security.”
 
-Evidence: the timeout numbers and replay are from PR #2 (DuckDB stood in for Snowflake in that rehearsal).
+### Backup
 
-**If Scott asks:** Open [`IndexTables4SparkScanBuilder.scala`](https://github.com/alex-baker-cdm/indextables_spark/blob/13055d1bffe7e10160554748f5efd3a2248a0a3e/src/main/scala/io/indextables/spark/core/IndexTables4SparkScanBuilder.scala). PARQUET_ONLY has no native timestamp fast field; the fix leaves non-partition timestamp ranges to Spark and removes the duplicate from the mixed INDEXQUERY tree (top-level AND only). The regression failed on main; the fix passed 112 tests across five suites. The full suite and live S3 were not run.
+- **Snowflake:** `python case_search.py query summary`. The demo team reported 84 summary rows and 84/84 parity on real Snowflake; the Jan 14 alert found 503 failures in 23,810 payments.
+- **Optimization candidate:** `python case_search.py round candidates/reuse-index-plan.yaml --history .local/history --output .local/round.json`. The [profile](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/history/indextables-latency-breakdown.md) points outside the index reader; the candidate reuses Spark DataFrames for repeated queries, not output rows. No plan-reuse measurement is in committed history. [TBD: optimization PR, measured p95, parity and decision.]
+- **If Scott asks:** `python case_search.py search-events 'processor timeout' --day 2026-01-14 --product card` uses HYBRID by default; [PR #3](https://github.com/alex-baker-cdm/indextables_spark/pull/3) shows the PARQUET_ONLY regression. [`IndexTables4SparkScanBuilder.scala`](https://github.com/alex-baker-cdm/indextables_spark/blob/13055d1bffe7e10160554748f5efd3a2248a0a3e/src/main/scala/io/indextables/spark/core/IndexTables4SparkScanBuilder.scala) leaves non-partition timestamp ranges to Spark and removes duplicate top-level INDEXQUERY conjuncts. 112 tests passed; the full suite and live S3 were not run.
+- **Scale:** [Local Spark results](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/history/scale-benchmark.md). [TBD: 200M EMR results and named query's warm p95 for Spark Parquet scan vs IndexTables; not a Snowflake comparison.]

@@ -1,47 +1,35 @@
 # From payment alert to verified change
 
-Synthetic demo data only. Solid lines show data and evidence; dashed lines show Devin’s actions and the next measurement.
+Only synthetic events are used. Spark, not Devin, builds the index. The scale benchmark runs on Amazon EMR.
 
 ```mermaid
-%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Arial', 'fontSize': '20px', 'lineColor': '#475569', 'clusterBkg': '#ffffff', 'clusterBorder': '#cbd5e1'}, 'flowchart': {'htmlLabels': false, 'nodeSpacing': 18, 'rankSpacing': 40, 'padding': 18}}}%%
-flowchart LR
-    subgraph inputs["Store and prepare"]
-        direction TB
-        raw["Amazon S3<br/>Synthetic raw events"]
-        spark["Spark<br/>Build index and roll up events"]
-        index["Amazon S3<br/>IndexTables companion"]
-        snow["Snowflake<br/>Daily payment summaries"]
-        raw --> spark
-        spark --> index & snow
-    end
+%%{init: {'theme': 'base', 'themeVariables': {'fontFamily': 'Arial', 'fontSize': '22px', 'lineColor': '#475569'}, 'block': {'padding': 36}}}%%
+block-beta
+    columns 5
+    prepare["STORE & PREPARE"]:2 investigate["INVESTIGATE"] verify["TEST & VERIFY"]:2
+    raw["S3: raw events"] index["S3: IndexTables<br/>companion"] search["Raw payment<br/>event search"] space:2
+    spark["Spark"] space:2 watch["Bot: C1 demo prep<br/>Watch times and errors"] decide["Decide:<br/>investigate or tune"]
+    space snow["Snowflake:<br/>daily summaries"] alert["Payment alert"] space pr["Open a pull request"]
+    space:3 rerun["Verify with a rerun"] space
 
-    subgraph investigate["Investigate"]
-        direction TB
-        search["Case search<br/>Find matching events"]
-        alert["Payment alert<br/>Spot a failure spike"]
-        signals["Evidence<br/>Timings, failures and parity"]
-        search & alert --> signals
-    end
+    raw --> spark
+    spark --> index
+    spark --> snow
+    index --> search
+    snow --> alert
+    search --> watch
+    alert --> watch
+    watch --> decide
+    decide --> pr
+    pr --> rerun
+    rerun -- "Results" --> watch
 
-    subgraph improve["Test and verify"]
-        direction TB
-        bot["Devin Bot · C1 demo prep<br/>Choose what to test"]
-        changes["Test a configuration<br/>or propose a bug-fix PR"]
-        bench["Rerun the benchmark<br/>Compare before and after"]
-        bot -.-> changes
-        changes -.-> bench
-    end
-
-    inputs --> investigate
-    investigate --> improve
-    improve -.->|New measurements| investigate
-
-    classDef data fill:#eaf3ff,stroke:#1d4ed8,stroke-width:2px,color:#102449
-    classDef compute fill:#f1f5f9,stroke:#475569,stroke-width:2px,color:#172235
-    classDef agent fill:#ecfdf5,stroke:#047857,stroke-width:2px,color:#103d30
+    classDef heading fill:#172235,stroke:#172235,color:#fff,font-weight:bold
+    classDef data fill:#eaf3ff,stroke:#1d4ed8,color:#102449
+    classDef compute fill:#f1f5f9,stroke:#475569,color:#172235
+    classDef agent fill:#ecfdf5,stroke:#047857,color:#103d30
+    class prepare,investigate,verify heading
     class raw,index,snow data
-    class spark,search,alert,signals compute
-    class bot,changes,bench agent
+    class spark,search,alert compute
+    class watch,decide,pr,rerun agent
 ```
-
-Case search uses the IndexTables companion; the alert uses Snowflake summaries. The scale benchmark runs Spark on Amazon EMR.
