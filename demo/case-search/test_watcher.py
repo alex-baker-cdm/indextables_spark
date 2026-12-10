@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from agent_state import AgentState
 from delivery import Delivery
+from engines import DEFAULT_SOURCE
 from watcher import reconcile, tick
 
 
@@ -74,7 +75,7 @@ class WatcherTest(unittest.TestCase):
     def test_live_delivery_skips_only_the_historical_planted_anomaly(self):
         with TemporaryDirectory() as directory, patch("delivery.subprocess.check_output", return_value="test-commit"):
             state = AgentState(Path(directory), "fixture", {})
-            service = SimpleNamespace(agent=lambda: state, args=SimpleNamespace(source="fixture", index_build="0.5.5"))
+            service = SimpleNamespace(agent=lambda: state, args=SimpleNamespace(source=DEFAULT_SOURCE, index_build="0.5.5"))
             delivery = Delivery(service, dry_run=True)
             delivery.dry_run = False
             delivery.url = "https://example.invalid"
@@ -87,7 +88,9 @@ class WatcherTest(unittest.TestCase):
             delivery.update([old, mismatch], {kind, mismatch["kind"]})
             payload, = delivery.send.call_args.args
             self.assertEqual(payload["type"], "route_parity_mismatch")
-            self.assertEqual(payload["title"], "text/parquet_only: 0 vs 480 matching event IDs (IndexTables vs raw Parquet)")
+            self.assertEqual(payload["title"].split(" — ")[0], "text/parquet_only: 0 vs 480 matching event IDs (IndexTables vs raw Parquet)")
+            self.assertEqual(payload["measurements"]["query"], '2M-row S3 fixture; phrase "processor timeout", product card, ts in [2026-01-14, 2026-01-15), no LIMIT')
+            self.assertTrue(payload["title"].endswith(payload["measurements"]["query"]))
             self.assertFalse(payload["planted"])
             delivery.update([old, mismatch, live], {kind, mismatch["kind"]})
             self.assertTrue(delivery.send.call_args.args[0]["planted"])

@@ -11,11 +11,17 @@ import duckdb
 
 PHRASES = ("processor timeout", "retry queue", "gateway upgrade")
 DEFAULT_SOURCE = "s3://devin-capone-support-search-438468714515/payment-events/v1"
+PARITY_SCOPE = 'phrase "processor timeout", product card, ts in [2026-01-14, 2026-01-15), no LIMIT'
 SUMMARY_COLUMNS = "event_day, product, service, attempted, failed, failure_rate, p95_latency_ms"
 EXTENSION = "io.indextables.extensions.IndexTablesSparkExtensions"
 PROVIDER = "io.indextables.spark.core.IndexTables4SparkTableProvider"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "support-search"))
 from sources import snowflake_connect
+
+
+def parity_scope(source):
+    dataset_label = "2M-row S3 fixture" if source == DEFAULT_SOURCE else source
+    return f"{dataset_label}; {PARITY_SCOPE}"
 
 
 def source_uri(value):
