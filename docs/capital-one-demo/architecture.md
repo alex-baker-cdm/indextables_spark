@@ -7,8 +7,8 @@ Only synthetic events are used. Spark, not Devin, builds the index. The scale be
 block-beta
     columns 6
     prepare["DATA"]:3 investigate["QUESTIONS"] verify["THE BOT: C1 DEMO PREP"]:2
-    space:2 index["S3: IndexTables<br/>companion"] search["Raw payment<br/>event search"] space:2
-    raw["S3: raw events"] spark["Spark"] space:2 watch["Watch query times<br/>and errors"] decide["Decide:<br/>investigate or tune"]
+    space:2 index["S3: IndexTables<br/>companion"] search["Raw payment<br/>event search"] watch["Watch query times<br/>and errors"] decide["Decide:<br/>investigate or tune"]
+    raw["S3: raw events"] spark["Spark"] space:4
     space:2 snow["Snowflake:<br/>daily summaries"] alert["Payment alert"] rerun["Verify with a rerun"] space
     space config["System code<br/>or configuration"] space:3 pr["Open a pull request"]
 

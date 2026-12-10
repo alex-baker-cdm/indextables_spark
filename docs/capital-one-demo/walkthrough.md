@@ -2,7 +2,7 @@
 
 Run commands from `demo/case-search` in the [configured demo shell](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/README.md#set-up-and-run).
 
-1. **Start live** — `python case_search.py --jar indextables.jar live --day 2026-01-15`.\
+1. **Start live** — [TBD: live kickoff, not yet run end to end]. Tentative: `python case_search.py --jar indextables.jar live --day 2026-01-15`.\
    “I’ll land a new day of synthetic payments so the Bot ‘C1 demo prep’ has fresh data to watch while we talk.”
 2. **Explain the setup** — [Open the diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/architecture.png).\
    “Raw events stay in S3; Spark builds the search index and sends only daily summaries to Snowflake.”\
