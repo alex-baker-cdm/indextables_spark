@@ -34,9 +34,10 @@ product is a string, and payload LIKE is a residual filter.
 ## Measurement protocol
 
 Each cold pair used a fresh Spark application and a fresh explicit L2
-path on NVMe at `/mnt/tmp`, confirmed in executor logs. A warm phase used
-one application per mode and alternated Spark-first and IndexTables-first
-order. Spark and IndexTables matched on every timed positive result. The
+path on NVMe at `/mnt/tmp`, confirmed in executor logs. Warm used one
+application per mode and alternated engine order, starting with IndexTables
+at repeat 0 (three IndexTables-first and two Spark-first pairs per query).
+Spark and IndexTables matched on every timed positive result. The
 tables show wall-clock p50 and nearest-rank p95 (the maximum with five
 samples); S3 and executor CPU columns show the median per-query totals.
 S3 bytes combine Hadoop S3A and native object-storage counters, not
@@ -44,6 +45,15 @@ cache hits or uninstrumented paths. CPU is successful Spark task-thread
 CPU summed over the cluster, excluding native background threads.
 
 ## Cold, explicit NVMe cache
+
+**Cold run-order caveat:** In every fresh Spark application, IndexTables
+ran first and Spark Parquet ran second. Shared JVM or executor warm-up could
+therefore favor Spark. Spark's median text-query S3 reads were nearly
+unchanged between cold and warm (within 0.06% in both modes), so the
+measurements do not show a material reduction in S3 reads from OS page
+caching for those queries. Neither instrumented S3 bytes nor task CPU was
+isolated from order effects; the direction and size of the net bias are
+unknown.
 
 **HYBRID**
 

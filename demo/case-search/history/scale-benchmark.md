@@ -18,6 +18,15 @@ NVMe L2 path under `/mnt/tmp`. Each mode used five independent cold
 applications per query and five paired warm samples in the same
 application; all timed signatures matched.
 
+**Cold run-order caveat:** In every fresh Spark application, IndexTables
+ran first and Spark Parquet ran second. Shared JVM or executor warm-up could
+therefore favor Spark. Spark's median text-query S3 reads were nearly
+unchanged between cold and warm (within 0.06% in both modes), so the
+measurements do not show a material reduction in S3 reads from OS page
+caching for those queries. Neither instrumented S3 bytes nor task CPU was
+isolated from order effects; the direction and size of the net bias are
+unknown.
+
 | Query | Cold Spark / HYBRID p50 (s) | Cold Spark / DISABLED p50 (s) | Warm Spark / HYBRID p50 (s) | Warm Spark / DISABLED p50 (s) |
 |---|---:|---:|---:|---:|
 | Rare timeout | 16.851 / 8.031 | 16.939 / 8.466 | 14.255 / 0.394 | 14.271 / 0.460 |
