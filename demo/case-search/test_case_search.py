@@ -1,13 +1,22 @@
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 from case_search import BASE, COMPARATOR_REASON, choose, config, detect, p95
-from engines import SnowEngine
+from engines import SnowEngine, SparkEngine
 
 
 class CaseSearchTest(unittest.TestCase):
+    def test_search_count_uses_uncapped_scoped_frame(self):
+        engine = Mock()
+        engine.path.return_value = "companion"
+        engine.search_frame.return_value.count.return_value = 840
+        self.assertEqual(SparkEngine.count_matches(engine, "text", "bank route rejected",
+                                                   "2026-01-15", "bank"), 840)
+        engine.search_frame.assert_called_once_with("companion", "bank route rejected",
+                                                   day="2026-01-15", product="bank")
+
     def test_router_candidate_does_not_change_base(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "candidate.yaml"

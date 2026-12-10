@@ -14,6 +14,11 @@
   .good{color:#166534} .muted{color:#475569} svg{display:block;width:100%;height:auto}
   a{color:#1d4ed8} li{margin-bottom:.5rem} #summary td:first-child{white-space:nowrap}
 </style>
+<style>
+  .lead-row{display:inline-grid;grid-template-columns:minmax(12rem,2fr) repeat(3,minmax(6rem,1fr));gap:1rem}
+  .ruled-out{color:#92400e}
+  @media(max-width:760px){.lead-row{display:inline-flex;flex-wrap:wrap}}
+</style>
 <header><p class="muted">Synthetic payment events · Capital One demo</p>
 <h1>C1 demo prep</h1>
 <p id="status" aria-live="polite">Connecting to the watcher…</p></header>
@@ -117,7 +122,6 @@ const eventName = kind => ({
 
 function describeStep(row) {
   const d = row.detail;
-  if (row.verdict) return 'Lead ' + row.lead + ' ' + row.verdict.replaceAll('_', ' ') + ': ' + row.summary;
   if (!row.kind) return (({dispatch:'Investigators dispatched', conclusion:'Conclusion', open_bug:'Decision: open bug'})[row.action] ?? row.action)
     + ': ' + row.reason;
   if (row.kind === 'optimization_enabled') return d.title;
@@ -144,10 +148,47 @@ function stepLinks(row) {
   return [...links.map((href,i) => ['Evidence ' + (i+1), href]),
     ...sessions.map((href,i) => ['Lead ' + (i+1) + ' session', href])];
 }
+const leadNames = ['Routing configuration release', 'Processor timeout', 'Retry queue'];
+function matchCount(row) {
+  const match = row.summary.match(/(?:uncapped raw count:\s*|\b)([\d,]+)\s+(?:[\w -]+ )?matches\b|uncapped raw count:\s*([\d,]+)\b/i);
+  return row.matches ?? (match ? Number((match[1] ?? match[2]).replaceAll(',', '')) : null);
+}
+function investigationStatus(history, opening, newest) {
+  const dispatch = history.find(row => row.action === 'dispatch');
+  if (!dispatch) return describeStep(newest);
+  const findings = history.filter(row => row.verdict);
+  const conclusion = history.find(row => row.action === 'conclusion');
+  const confirmed = findings.find(row => row.verdict === 'confirmed');
+  if (conclusion) {
+    if (!confirmed) return 'Investigation concluded';
+    const matches = matchCount(confirmed);
+    const cause = confirmed.lead === 1 ? 'bank routing release' : leadNames[confirmed.lead - 1].toLowerCase();
+    return 'Cause found: ' + cause + (matches != null && opening?.detail.failed != null
+      ? ' (' + format.format(matches) + ' of ' + format.format(opening.detail.failed) + ' failures)' : '');
+  }
+  if (newest.kind === 'resolved') return describeStep(newest);
+  const total = stepLinks(dispatch).filter(([name]) => name.endsWith(' session')).length;
+  const reported = new Set(findings.map(row => row.lead)).size;
+  return total ? (reported === total ? 'Findings complete, awaiting conclusion' : total + ' investigators running')
+    + ', ' + reported + ' of ' + total + ' reported' : 'Investigators dispatched';
+}
+function renderFinding(parent, row) {
+  const detail = add(parent, 'details', '');
+  const head = add(add(detail, 'summary', ''), 'span', '', 'lead-row');
+  add(head, 'span', leadNames[row.lead - 1]);
+  add(head, 'span', row.verdict === 'confirmed' ? 'Confirmed' : 'Ruled out', row.verdict === 'confirmed' ? 'good' : 'ruled-out');
+  const count = matchCount(row);
+  add(head, 'span', count == null ? '—' : format.format(count) + ' matches');
+  evidence(head, [['Session', row.session]]);
+  add(detail, 'p', displayTime(row.ts) + ' · ' + row.summary.replace(/^(?:Confirmed|Ruled out):\s*/i, ''));
+  if (row.link) evidence(detail, [['Evidence', row.link]]);
+  return detail;
+}
 
 function renderTimeline(data) {
   const timeline = el('timeline');
-  const expanded = new Set([...timeline.querySelectorAll('details[open]')].map(row => row.dataset.thread));
+  const expanded = new Set([...timeline.querySelectorAll('details[data-thread][open]')].map(row => row.dataset.thread));
+  const expandedFindings = new Set([...timeline.querySelectorAll('details[data-finding][open]')].map(row => row.dataset.finding));
   const flags = (data.rehearsals ?? []).filter(row => row.rehearsal);
   const marked = (ident, ts) => flags.some(row => row.event_id === ident && (!row.ts || Date.parse(row.ts) === Date.parse(ts)));
   const threads = new Map();
@@ -165,10 +206,16 @@ function renderTimeline(data) {
     append(row.event_id, row, marked(row.event_id, row.ts));
   }
   const show = el('show-rehearsals').checked;
-  function renderStep(parent, row, showText=true) {
+  function renderStep(parent, row) {
+    if (row.verdict) {
+      const detail = renderFinding(parent, row);
+      detail.dataset.finding = row.event_id + ':' + row.lead + ':' + row.ts;
+      detail.open = expandedFindings.has(detail.dataset.finding);
+      return;
+    }
     const timestamp = add(parent, 'time', displayTime(row.ts), 'muted');
     timestamp.dateTime = row.ts;
-    if (showText) add(parent, 'span', ' · ' + describeStep(row));
+    add(parent, 'span', ' · ' + describeStep(row));
     const links = stepLinks(row);
     if (links.length) evidence(add(parent, 'span', ' · '), links);
   }
@@ -190,11 +237,14 @@ function renderTimeline(data) {
         ? eventName(opening.kind) + (d?.day ? ' · ' + d.product + ', ' + shortDay(d.day) : d?.route ? ' · ' + d.route : '')
         : newest.detail?.kind ? eventName(newest.detail.kind) : 'Investigation';
       const summary = add(thread, 'summary', '');
-      renderStep(summary, newest, false);
-      add(summary, 'span', ' · ' + (label ? label + ' — ' : '') + describeStep(newest) +
+      const timestamp = add(summary, 'time', displayTime(newest.ts), 'muted');
+      timestamp.dateTime = newest.ts;
+      add(summary, 'span', ' · ' + (label ? label + ' — ' : '') + investigationStatus(history, opening, newest) +
         (!group.current.length ? ' (rehearsal)' : ''));
       const steps = add(thread, 'ul', '');
-      for (const row of history) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => !row.verdict && row.action !== 'conclusion').reverse()) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => row.verdict).sort((a,b) => a.lead - b.lead)) renderStep(add(steps, 'li', ''), row);
+      for (const row of history.filter(row => row.action === 'conclusion').reverse()) renderStep(add(steps, 'li', ''), row);
       if (show && group.current.length && group.rehearsals.length) {
         const rehearsals = add(thread, 'details', '');
         add(rehearsals, 'summary', 'Earlier rehearsals');
