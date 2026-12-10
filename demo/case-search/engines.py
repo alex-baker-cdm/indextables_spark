@@ -328,7 +328,12 @@ class SparkEngine:
         version = self.transaction_version(target)
         if target in self.plan_versions and self.plan_versions[target] != version:
             self.query_plans = {key: frame for key, frame in self.query_plans.items() if key[0] != target}
-            self.spark.sql(f"INVALIDATE INDEXTABLES TRANSACTION LOG CACHE FOR '{target}'").collect()
+            rows = self.spark.sql(f"INVALIDATE INDEXTABLES TRANSACTION LOG CACHE FOR '{target}'").collect()
+            if len(rows) != 1 or rows[0][1] not in {
+                "Transaction log cache invalidated successfully", "Cache disabled",
+                "Transaction log cache is disabled for this table",
+            }:
+                raise RuntimeError("Could not refresh the IndexTables transaction log.")
             self.plan_versions.pop(target)
         if version is None:
             return self.search_frame(target, *query)

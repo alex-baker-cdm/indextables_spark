@@ -64,6 +64,7 @@ class CaseSearchTest(unittest.TestCase):
         engine.plan_versions = {}
         engine.plan_client = Mock()
         engine.spark = Mock()
+        engine.spark.sql.return_value.collect.return_value = [("fixture", "Transaction log cache invalidated successfully")]
         old, fresh = Mock(), Mock()
         old.collect.side_effect = [[(1,)], [(1,)]]
         fresh.collect.return_value = [(1,), (2,)]
