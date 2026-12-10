@@ -4,6 +4,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,9 @@ from watcher import tick
 
 
 TEXT_ROUTES = ("like", "optimized", "indextables")
+SEARCH_PHRASES = (*PHRASES, "bank route rejected")
+SEARCH_PRODUCTS = ("card", "bank", "auto")
+EVENT_COLUMNS = ("event_id ts product service customer_id payment_id status error_code message payload latency_ms").split()
 COMPARATOR_REASON = "Comparator only: materializing raw event text in a structured engine violates the lake-only design."
 BASE = Path(__file__).resolve().parent
 STAGING_SOURCE = DEFAULT_SOURCE.replace("/payment-events/", "/staging/payment-events/", 1)
@@ -422,6 +426,35 @@ def configure_environment(args):
         raise ValueError("Set CASE_SEARCH_ENV to prod or staging.")
 
 
+def batch_search_requests(path):
+    try:
+        requests = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read search batch: {exc}") from exc
+    if not isinstance(requests, list) or not requests:
+        raise ValueError("Search batch must be a non-empty JSON array.")
+    parsed = []
+    for index, request in enumerate(requests, 1):
+        if not isinstance(request, dict) or not request.keys() <= {"phrase", "day", "product"}:
+            raise ValueError(f"Search batch item {index} must contain a phrase and optional day and product.")
+        phrase, day, product = (request.get(key) for key in ("phrase", "day", "product"))
+        if phrase not in SEARCH_PHRASES:
+            raise ValueError(f"Search batch item {index} has an unsupported phrase.")
+        if day is not None and (not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)):
+            raise ValueError(f"Search batch item {index} must use YYYY-MM-DD for the event day.")
+        if product is not None and product not in SEARCH_PRODUCTS:
+            raise ValueError(f"Search batch item {index} has an unknown product.")
+        parsed.append((phrase, day, product))
+    return parsed
+
+
+def search_result(service, phrase, day, product):
+    total = service.count_event_matches(phrase, day, product)
+    rows = service.search_events(phrase, day, product)
+    return {"summary": f"{total:,} matches (showing {len(rows)})", "total_matches": total,
+            "rows": [dict(zip(EVENT_COLUMNS, row)) for row in rows]}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Case search and optimization rounds on one shared S3 dataset.")
     parser.add_argument("--source")
@@ -440,9 +473,10 @@ def main():
     detector = commands.add_parser("detect")
     detector.add_argument("--output", type=Path, required=True)
     raw = commands.add_parser("search-events")
-    raw.add_argument("phrase", choices=(*PHRASES, "bank route rejected"))
+    raw.add_argument("phrase", nargs="?", choices=SEARCH_PHRASES)
+    raw.add_argument("--batch", type=Path, help="Read a JSON array of search requests.")
     raw.add_argument("--day")
-    raw.add_argument("--product", choices=("card", "bank", "auto"))
+    raw.add_argument("--product", choices=SEARCH_PRODUCTS)
     builder = commands.add_parser("build-index")
     builder.add_argument("--mode", choices=("string", "text", "both"), default="both")
     watcher = commands.add_parser("watch")
@@ -483,6 +517,16 @@ def main():
     args = parser.parse_args()
     if args.command == "live" and args.keep and not args.reset:
         live.error("--keep requires --reset")
+    if args.command == "search-events":
+        if args.batch is not None:
+            if any(value is not None for value in (args.phrase, args.day, args.product)):
+                raw.error("--batch cannot be combined with phrase, --day or --product")
+            try:
+                requests = batch_search_requests(args.batch)
+            except ValueError as exc:
+                raw.error(str(exc))
+        elif args.phrase is None:
+            raw.error("provide a phrase or --batch")
     try:
         configure_environment(args)
     except ValueError as exc:
@@ -525,11 +569,10 @@ def main():
             elif args.command == "detect":
                 result(args.output, {"source": args.source, "alerts": detect(service.query("summary"))})
             elif args.command == "search-events":
-                columns = ("event_id ts product service customer_id payment_id status error_code message payload latency_ms").split()
-                total = service.count_event_matches(args.phrase, args.day, args.product)
-                rows = service.search_events(args.phrase, args.day, args.product)
-                result(None, {"summary": f"{total:,} matches (showing {len(rows)})", "total_matches": total,
-                              "rows": [dict(zip(columns, row)) for row in rows]})
+                if args.batch is None:
+                    result(None, search_result(service, args.phrase, args.day, args.product))
+                else:
+                    result(None, [search_result(service, *request) for request in requests])
             elif args.command == "bench":
                 result(args.output, benchmark(service, args.iterations))
             elif args.command == "decide":

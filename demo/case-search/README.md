@@ -51,6 +51,18 @@ python case_search.py search-events 'retry queue' --day 2026-01-14 --product car
 python case_search.py search-events 'gateway upgrade' --day 2026-01-14 --product card
 ```
 
+To run several searches in one Spark session, pass `--batch requests.json` to `search-events` instead of the phrase and filters. The file holds a JSON array; each request has a `phrase` and can include `day` and `product`:
+
+```json
+[
+  {"phrase": "processor timeout", "day": "2026-01-14", "product": "card"},
+  {"phrase": "retry queue", "day": "2026-01-14", "product": "card"},
+  {"phrase": "gateway upgrade", "day": "2026-01-14", "product": "card"}
+]
+```
+
+`python case_search.py search-events --batch requests.json` returns an array of the same result objects as individual searches, in request order. Each has an uncapped match total and up to 12 records.
+
 `detect` compares each product/service/day to its prior mean after at least three prior days. It alerts for a failure rate of at least 1% and at least 3× baseline. Search returns up to 12 representative raw records, including status, error code, latency and gateway payload. The alert identifies the product, service and day; the event samples provide the evidence.
 
 Point the long-running Devin at the JSON alert as the event. Fan out three child sessions, one per hypothesis above, and ask each to report supporting **and** disconfirming evidence. Retry-queue and upgrade messages are successful events, not payment causes. The processor timeout samples show the gateway cut off a 350 ms response at 200 ms. A fix raises the demo's `gateway_timeout_ms` above 350 in `payment-service.yaml`; rerun seed/rollup/detect with `--local` under another prefix to show that the spike disappears without changing simulated latency or replacing the live Snowflake summaries. The lead opens the fix PR with before/after evidence. This is a synthetic incident and configuration, not a real processor or payment system.
