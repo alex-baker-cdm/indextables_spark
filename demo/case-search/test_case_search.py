@@ -156,6 +156,31 @@ class CaseSearchTest(unittest.TestCase):
                 self.assertEqual(candidate["text"], "indextables")
                 self.assertNotEqual(candidate, config(router))
 
+    def test_reuse_collects_again_and_refreshes_after_transaction_commit(self):
+        engine = SparkEngine.__new__(SparkEngine)
+        engine.uri = "s3://example/fixture"
+        engine.prewarmed = set()
+        engine.query_plans = {}
+        engine.plan_versions = {}
+        engine.plan_client = Mock()
+        engine.spark = Mock()
+        engine.spark.sql.return_value.collect.return_value = [("fixture", "Transaction log cache invalidated successfully")]
+        old, fresh = Mock(), Mock()
+        old.collect.side_effect = [[(1,)], [(1,)]]
+        fresh.collect.return_value = [(1,), (2,)]
+        engine.search_frame = Mock(side_effect=[old, fresh])
+        prefix = "fixture/companion-text/_transaction_log/"
+        listing = engine.plan_client.get_paginator.return_value
+        versions = [{"Key": f"{prefix}{version:020d}.json"} for version in (1, 2)]
+        listing.paginate.side_effect = [[{"Contents": versions[:1]}]] * 2 + [[{"Contents": versions}]]
+        self.assertEqual(engine.query("text", "processor timeout", reuse=True), [(1,)])
+        self.assertEqual(engine.query("text", "processor timeout", reuse=True), [(1,)])
+        self.assertEqual(engine.query("text", "processor timeout", reuse=True), [(1,), (2,)])
+        self.assertEqual(old.collect.call_count, 2)
+        self.assertEqual(engine.search_frame.call_count, 2)
+        engine.spark.sql.assert_called_once_with(
+            "INVALIDATE INDEXTABLES TRANSACTION LOG CACHE FOR 's3://example/fixture/companion-text'")
+
 
 if __name__ == "__main__":
     unittest.main()

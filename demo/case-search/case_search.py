@@ -41,7 +41,7 @@ def config(path, candidate=None):
         raise ValueError("Unsupported router settings.")
     if type(settings["duckdb_threads"]) is not int or not 1 <= settings["duckdb_threads"] <= 16:
         raise ValueError("duckdb_threads must be an integer in [1, 16].")
-    for name in ("scope_timeout_search", "snowflake_result_cache"):
+    for name in ("reuse_index_plan", "scope_timeout_search", "snowflake_result_cache"):
         if type(settings[name]) is not bool:
             raise ValueError(f"{name} must be boolean.")
     if settings["fastfields"] not in ("hybrid", "parquet_only"):
@@ -125,7 +125,7 @@ class Service:
             if self.args.command != "bench":
                 self.check_route()
             return self.index().query(mode or self.settings["index_mode"], phrase, self.settings["prewarm"],
-                                      fastfields=self.settings["fastfields"])
+                                      fastfields=self.settings["fastfields"], reuse=self.settings["reuse_index_plan"])
         return self.warehouse().query(route, kind, phrase)
 
     def publish_rollup(self, extra_source=None):
@@ -147,11 +147,12 @@ class Service:
         def run():
             self.check_route()
             output = self.index().query(self.settings["index_mode"], phrase, self.settings["prewarm"],
-                                        details=True, day=day, product=product, fastfields=self.settings["fastfields"])
+                                        details=True, day=day, product=product, fastfields=self.settings["fastfields"],
+                                        reuse=self.settings["reuse_index_plan"])
             release = read_release(self)
             if release and (day is None or day == release["day"]):
                 output += self.index().query("text", phrase, details=True, day=day, product=product,
-                                             source=release["source"])
+                                             source=release["source"], reuse=self.settings["reuse_index_plan"])
             return output[:12]
         return self.measure("indextables", "search_events", run)
 
@@ -169,7 +170,8 @@ class Service:
                                   self.settings["index_mode"], "processor timeout", self.settings["prewarm"],
                                   fastfields=self.settings["fastfields"],
                                   product="card", day="2026-01-14",
-                                  push_scope=self.settings["scope_timeout_search"]))
+                                  push_scope=self.settings["scope_timeout_search"],
+                                  reuse=self.settings["reuse_index_plan"]))
 
     def close(self):
         try:

@@ -3,6 +3,7 @@ text: indextables
 summary: structured
 index_mode: text
 prewarm: false
+reuse_index_plan: true
 scope_timeout_search: false
 fastfields: hybrid
 snowflake_result_cache: false
