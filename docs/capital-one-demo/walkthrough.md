@@ -11,14 +11,14 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 4. **Catch the optimization** — [Open PR #5](https://github.com/alex-baker-cdm/indextables_spark/pull/5).\
    “The typical search took about one-fifth as long. Spark reused the IndexTables plan, not the results, and returned the same matches.”
 5. **Return to the live incident** — `python case_search.py --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank`.\
-   “The alert flagged 868 of 28,000 bank payments, and the raw events point to the synthetic routing release. In the Jan 14 rehearsal, three Devins worked in parallel, each checking a different lead.”
+   “The alert flagged 868 of 28,000 bank payments, and the raw events point to the synthetic routing release. C1 demo prep receives the event and decides; any Devins it starts appear in the dashboard timeline. In the Jan 14 rehearsal, three Devins worked in parallel, each checking a different lead.”
 
 “Think of the watch loop’s measured event as a VulnHunter finding. The Bot decides what to investigate, sends Devins down separate leads, and uses a failing test to reproduce the bug before fixing it: that’s triage and validation. The pull request puts the proposed fix and evidence in front of a human reviewer; we’d like to partner on red teaming and Devin Security, starting with one approved repo and keeping merge decisions with your team.”
 
 ### Backup
 
 - **Rehearsal:** The Jan 15 Snowflake and IndexTables counts agree. Reset with `python case_search.py --jar indextables.jar live --reset`.
-- **Completed investigation:** The [Jan 14 timeout replay](https://github.com/alex-baker-cdm/indextables_spark/pull/2) with the 500 ms setting ran on Snowflake: 23/23,810 failures (0.0966%), no alerts.
+- **Parallel rehearsal:** [Open the confirmed timeout lead](https://devin-gtm.devinenterprise.com/sessions/9b33b4c9ed3a4b42bf33b4621c3dad4e); two other Devins ruled out the retry queue and gateway upgrade. The [Jan 14 Snowflake replay](https://github.com/alex-baker-cdm/indextables_spark/pull/2) with the 500 ms setting returned 23/23,810 failures (0.0966%), no alerts.
 - **Watch loop:** On tagged EC2, the loop posted the mismatch by webhook; C1 demo prep recorded `open_bug` with [PR #3](https://github.com/alex-baker-cdm/indextables_spark/pull/3). The loop re-probed on that jar and resolved at 480/480. The [same probe rejected PARQUET_ONLY in round 2](https://github.com/alex-baker-cdm/indextables_spark/blob/0e4878ab/demo/case-search/history/README.md).
 - **Why plan reuse:** Saves mostly Catalyst optimization and physical planning (~340 ms). No results are cached; a transaction-log version change rebuilds the plan.
 - **Optimization numbers:** 30 interleaved samples, identical IDs: p50 **581 → 115 ms**; p95 **797 → 142 ms**.
