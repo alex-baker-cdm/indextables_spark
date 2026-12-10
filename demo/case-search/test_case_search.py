@@ -1,9 +1,11 @@
+import io
 import json
 import os
 import tempfile
 import threading
 import unittest
 import urllib.request
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 from pathlib import Path
@@ -11,7 +13,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
-from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, p95
+from case_search import BASE, COMPARATOR_REASON, Service, choose, config, configure_environment, detect, main, p95
 from dashboard import status_server
 from engines import SnowEngine, SparkEngine
 from sources import snowflake_connect
@@ -51,6 +53,47 @@ class CaseSearchTest(unittest.TestCase):
                                                    "2026-01-15", "bank"), 840)
         engine.search_frame.assert_called_once_with("companion", "bank route rejected",
                                                    day="2026-01-15", product="bank")
+
+    @patch("case_search.read_release", return_value=None)
+    @patch("case_search.SparkEngine")
+    def test_search_runs_exact_count_only_when_the_sample_is_full(self, spark, _release):
+        with tempfile.TemporaryDirectory() as work:
+            command = ["case_search.py", "--local", "--work", work, "search-events", "retry queue",
+                       "--day", "2026-01-14", "--product", "card"]
+            for total in (0, 3, 12, 480):
+                with self.subTest(total=total):
+                    sample = [(i,) for i in range(min(total, 12))]
+                    spark.return_value.query.return_value = sample
+                    spark.return_value.count_matches.return_value = total
+                    spark.return_value.count_matches.reset_mock()
+                    with patch.dict(os.environ, {"CASE_SEARCH_ENV": "staging"}), \
+                            patch("sys.argv", command), redirect_stdout(io.StringIO()) as stdout:
+                        main()
+                    output = json.loads(stdout.getvalue())
+                    self.assertEqual(output["total_matches"], total)
+                    self.assertEqual([row["event_id"] for row in output["rows"]], [row[0] for row in sample])
+
+                    if total >= 12:
+                        spark.return_value.count_matches.assert_called_once()
+                    else:
+                        spark.return_value.count_matches.assert_not_called()
+
+    @patch("case_search.read_release", return_value={"day": "2026-01-15", "source": "s3://example/release"})
+    def test_search_counts_only_the_full_source_when_a_release_is_active(self, _release):
+        with tempfile.TemporaryDirectory() as work:
+            args = SimpleNamespace(source="s3://example/demo", work=Path(work), command="search-events")
+            settings = {**config(BASE / "router.yaml"), "structured": "duckdb"}
+            service = Service(args, settings)
+            service.spark = Mock()
+            baseline = [(1,), (2,)]
+            release = [(i,) for i in range(100, 112)]
+            service.spark.query.side_effect = [baseline, release]
+            service.spark.count_matches.return_value = 480
+            scope = ("bank route rejected", None, "bank")
+
+            self.assertEqual(service.search_events(*scope), (482, (baseline + release)[:12]))
+            service.spark.count_matches.assert_called_once_with("text", *scope, "hybrid",
+                                                               source="s3://example/release")
 
     def test_router_candidate_does_not_change_base(self):
         with tempfile.TemporaryDirectory() as work:
