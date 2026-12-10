@@ -1,0 +1,168 @@
+{
+  "source": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/2000000",
+  "spark_master": "yarn",
+  "dataset": {
+    "rows": 2000000,
+    "generator": 1,
+    "files": 8,
+    "timeout_ms": 200
+  },
+  "data_bytes": 31069745,
+  "index_bytes": 81754362,
+  "build": {
+    "jobs": [
+      {
+        "table_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/2000000/companion-text",
+        "source_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/2000000/data",
+        "status": "success",
+        "source_version": null,
+        "splits_created": 1,
+        "splits_invalidated": 0,
+        "parquet_files_indexed": 8,
+        "parquet_bytes_downloaded": 31069745,
+        "split_bytes_uploaded": 81746563,
+        "duration_ms": 31827,
+        "message": "Synced 8 parquet files into 1 companion splits"
+      }
+    ],
+    "wall_ms": 32009.138
+  },
+  "latency": {
+    "payment_id": {
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "spark_parquet": {
+        "p50_ms": 394.885,
+        "p95_ms": 639.873,
+        "samples_ms": [
+          639.873,
+          483.363,
+          394.885,
+          384.265,
+          360.488
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 8,
+            "filesSize": 31069745,
+            "numOutputRows": 2000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 7227.705,
+        "p95_ms": 8023.531,
+        "samples_ms": [
+          7238.055,
+          8023.531,
+          7226.827,
+          7227.705,
+          7142.162
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/2000000/companion-text`",
+            "numOutputRows": 1
+          }
+        ]
+      }
+    },
+    "rare_error": {
+      "signature": [
+        480,
+        464069280,
+        13,
+        1933609
+      ],
+      "spark_parquet": {
+        "p50_ms": 344.522,
+        "p95_ms": 430.939,
+        "samples_ms": [
+          430.939,
+          358.783,
+          324.837,
+          344.522,
+          317.173
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 8,
+            "filesSize": 31069745,
+            "numOutputRows": 2000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 886.904,
+        "p95_ms": 981.924,
+        "samples_ms": [
+          799.332,
+          886.904,
+          981.924,
+          818.334,
+          949.322
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/2000000/companion-text`",
+            "numOutputRows": 480
+          }
+        ]
+      }
+    },
+    "common_scoped": {
+      "signature": [
+        47134,
+        47149204204,
+        55,
+        1999969
+      ],
+      "spark_parquet": {
+        "p50_ms": 393.689,
+        "p95_ms": 415.357,
+        "samples_ms": [
+          384.302,
+          387.235,
+          414.29,
+          393.689,
+          415.357
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 8,
+            "filesSize": 31069745,
+            "numOutputRows": 2000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 941.948,
+        "p95_ms": 995.588,
+        "samples_ms": [
+          995.588,
+          880.613,
+          941.948,
+          893.032,
+          958.762
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/2000000/companion-text`",
+            "numOutputRows": 47134
+          }
+        ]
+      }
+    }
+  },
+  "snowflake_estimate_usd_month": {
+    "data": 0.0007146041350000001,
+    "search_storage_100pct": 0.0007146041350000001
+  }
+}

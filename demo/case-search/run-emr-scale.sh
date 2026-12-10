@@ -20,8 +20,12 @@ python3 -m venv "$work/venv"
 export PYSPARK_DRIVER_PYTHON="$work/venv/bin/python"
 
 for rows in "$@"; do
+    samples=5
+    if [[ $rows == 200000000 ]]; then
+        samples=20
+    fi
     spark-submit --master yarn --deploy-mode client --jars "$work/indextables.jar" \
         "$work/demo/case-search/scale_benchmark.py" --master yarn \
-        --source "$base/$rows" --rows "$rows" --prepare \
+        --source "$base/$rows" --rows "$rows" --samples "$samples" --prepare \
         --work "$work/scale" --output "$base/results/$rows.json"
 done

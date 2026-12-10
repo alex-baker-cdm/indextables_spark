@@ -1,0 +1,258 @@
+{
+  "source": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000",
+  "spark_master": "yarn",
+  "dataset": {
+    "rows": 200000000,
+    "generator": 1,
+    "files": 200,
+    "timeout_ms": 200
+  },
+  "data_bytes": 3244265351,
+  "index_bytes": 9082960730,
+  "build": {
+    "jobs": [
+      {
+        "table_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text",
+        "source_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/data",
+        "status": "success",
+        "source_version": null,
+        "splits_created": 49,
+        "splits_invalidated": 0,
+        "parquet_files_indexed": 200,
+        "parquet_bytes_downloaded": 3244265351,
+        "split_bytes_uploaded": 9082837791,
+        "duration_ms": 477347,
+        "message": "Synced 200 parquet files into 49 companion splits"
+      }
+    ],
+    "wall_ms": 477473.762
+  },
+  "latency": {
+    "payment_id": {
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "spark_parquet": {
+        "p50_ms": 1728.999,
+        "p95_ms": 3700.477,
+        "samples_ms": [
+          1666.971,
+          1643.339,
+          1434.239,
+          3700.477,
+          3331.731,
+          1728.999,
+          2779.767,
+          1388.129,
+          1559.095,
+          1201.535,
+          3098.817,
+          1395.476,
+          1569.892,
+          2764.925,
+          2755.382,
+          1979.919,
+          1350.191,
+          5019.797,
+          2815.438,
+          1831.753
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 200,
+            "filesSize": 3244265351,
+            "numOutputRows": 97000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 92849.084,
+        "p95_ms": 180753.677,
+        "samples_ms": [
+          90953.308,
+          91632.114,
+          92119.803,
+          180753.677,
+          112813.587,
+          92045.884,
+          91167.245,
+          92630.881,
+          92190.811,
+          108852.254,
+          100390.161,
+          93168.886,
+          114210.018,
+          98601.995,
+          92952.663,
+          92849.084,
+          343935.731,
+          109992.913,
+          90980.475,
+          91820.096
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+            "numOutputRows": 1
+          }
+        ]
+      }
+    },
+    "rare_error": {
+      "signature": [
+        47620,
+        4760133819820,
+        13,
+        199921609
+      ],
+      "spark_parquet": {
+        "p50_ms": 1532.085,
+        "p95_ms": 1950.838,
+        "samples_ms": [
+          1649.101,
+          1633.092,
+          1643.75,
+          2089.431,
+          1614.735,
+          1528.928,
+          1625.567,
+          1518.946,
+          1545.965,
+          1536.602,
+          1411.902,
+          1584.097,
+          1429.374,
+          1950.838,
+          1411.351,
+          1532.085,
+          1429.4,
+          1459.387,
+          1339.226,
+          1492.661
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 200,
+            "filesSize": 3244265351,
+            "numOutputRows": 200000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 2071.088,
+        "p95_ms": 2245.61,
+        "samples_ms": [
+          2050.616,
+          2083.573,
+          2099.753,
+          2245.61,
+          2084.877,
+          2052.919,
+          2089.145,
+          2037.573,
+          2540.65,
+          2087.178,
+          2007.081,
+          2030.607,
+          2170.538,
+          2022.459,
+          2071.088,
+          2029.428,
+          2043.676,
+          2011.9,
+          2109.234,
+          2073.632
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+            "numOutputRows": 47620
+          }
+        ]
+      }
+    },
+    "common_scoped": {
+      "signature": [
+        4713814,
+        471383184859006,
+        55,
+        199999981
+      ],
+      "spark_parquet": {
+        "p50_ms": 3692.596,
+        "p95_ms": 4279.182,
+        "samples_ms": [
+          4279.182,
+          3697.054,
+          3911.755,
+          3729.703,
+          3908.081,
+          3581.342,
+          3709.75,
+          4902.431,
+          3702.758,
+          3719.488,
+          3629.331,
+          3593.193,
+          3554.64,
+          3754.392,
+          3692.596,
+          3632.616,
+          3582.502,
+          3559.059,
+          3524.71,
+          3585.502
+        ],
+        "scan_metrics": [
+          {
+            "node": "Scan parquet ",
+            "numFiles": 200,
+            "filesSize": 3244265351,
+            "numOutputRows": 200000000
+          }
+        ]
+      },
+      "indextables": {
+        "p50_ms": 3834.121,
+        "p95_ms": 4028.586,
+        "samples_ms": [
+          4092.075,
+          4028.586,
+          3871.331,
+          3931.264,
+          3704.223,
+          3893.465,
+          3864.244,
+          3772.604,
+          3761.352,
+          3765.601,
+          3800.41,
+          3815.118,
+          3887.027,
+          3949.047,
+          3885.204,
+          3865.356,
+          3834.121,
+          3750.303,
+          3826.289,
+          3806.171
+        ],
+        "scan_metrics": [
+          {
+            "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+            "numOutputRows": 4713814
+          }
+        ]
+      }
+    }
+  },
+  "snowflake_estimate_usd_month": {
+    "data": 0.074618103073,
+    "search_storage_100pct": 0.074618103073
+  }
+}
