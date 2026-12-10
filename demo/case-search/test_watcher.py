@@ -8,10 +8,27 @@ from unittest.mock import Mock, patch
 from agent_state import AgentState
 from delivery import Delivery
 from engines import DEFAULT_SOURCE
+from live_release import incident_identity, land
 from watcher import reconcile, tick
 
 
 class WatcherTest(unittest.TestCase):
+    def test_reset_hides_only_the_active_run_unless_kept(self):
+        with TemporaryDirectory() as work:
+            workspace = Path(work)
+            state = AgentState(workspace, DEFAULT_SOURCE, {})
+            service = SimpleNamespace(workspace=workspace, agent=lambda: state, publish_rollup=Mock())
+            marker = workspace / "active-release.json"
+            day = "2026-01-15"
+            for run_id, keep in (("first", False), ("second", True)):
+                release = {"run_id": run_id}
+                marker.write_text(json.dumps(release))
+                ident = state.find_event("payment_failure_spike", incident_identity(day, "bank", "payments", release),
+                                         "warning", "investigate", {})["id"]
+                land(service, day, reset=True, keep=keep)
+                self.assertFalse(marker.exists())
+                self.assertEqual(any(row["event_id"] == ident for row in state.rehearsals()), not keep)
+
     def test_dispatch_and_three_findings_keep_event_and_session_links(self):
         with TemporaryDirectory() as directory:
             state = AgentState(Path(directory), "fixture", {})
