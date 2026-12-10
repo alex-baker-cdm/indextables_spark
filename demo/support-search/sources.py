@@ -41,6 +41,9 @@ class Source:
     def pending(self):
         return self.read("SELECT DISTINCT batch_id FROM {table} ORDER BY batch_id")
 
+    def cases(self, batch_id):
+        return self.read(f"SELECT batch_id, {COLUMNS} FROM {{table}} WHERE batch_id = ? ORDER BY case_id", (batch_id,))
+
     def reference(self, batch_id):
         predicate = r"""WHERE batch_id = ? AND region = 'east'
               AND REGEXP_LIKE(description,

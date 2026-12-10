@@ -46,9 +46,20 @@ function parityTable(parity) {
 }
 
 let priorRuns = "";
+let activeBatch = false;
+let submitting = false;
+function updateDropButton() {
+  get("drop-button").disabled = activeBatch || submitting;
+  const message = activeBatch
+    ? "A batch is in progress. You can add another when it finishes." : "";
+  if (get("batch-availability").textContent !== message) get("batch-availability").textContent = message;
+}
+
 async function refresh() {
   try {
-    const { runs } = await api("/api/runs");
+    const { runs, active } = await api("/api/runs");
+    activeBatch = active;
+    updateDropButton();
     const snapshot = JSON.stringify(runs);
     if (snapshot === priorRuns) return;
     priorRuns = snapshot;
@@ -61,6 +72,17 @@ async function refresh() {
       const steps = element("ul", undefined, "steps");
       for (const step of run.steps) steps.append(element("li", `${stepLabels[step.step]}: ${step.status}`));
       card.append(steps);
+      if (run.sessions.length) {
+        const sessions = element("ul");
+        for (const session of run.sessions) {
+          const item = element("li");
+          const link = element("a", `Open ${session.region} Devin session`);
+          link.href = session.url;
+          item.append(link, ` · ${session.status}`);
+          sessions.append(item);
+        }
+        card.append(sessions);
+      }
       if (run.parity) card.append(parityTable(run.parity));
       if (run.status === "withheld") card.append(element("p", "The results did not match. This batch isn't searchable."));
       if (run.status === "could not complete") card.append(element("p", "Drop a new batch to try again."));
@@ -74,7 +96,9 @@ async function refresh() {
 
 get("drop").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (get("drop").getAttribute("aria-busy") === "true") return;
+  if (activeBatch || submitting) return;
+  submitting = true;
+  updateDropButton();
   get("drop").setAttribute("aria-busy", "true");
   get("notice").textContent = "Adding your batch…";
   try {
@@ -83,11 +107,15 @@ get("drop").addEventListener("submit", async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ seed: get("seed").valueAsNumber }),
     });
+    activeBatch = true;
     get("notice").textContent = `Batch ${batch} landed. Watch its progress in the ledger.`;
     refresh();
   } catch (failure) {
     get("notice").textContent = failure.message || "We couldn’t add your batch. Try again.";
+    refresh();
   } finally {
+    submitting = false;
+    updateDropButton();
     get("drop").removeAttribute("aria-busy");
   }
 });

@@ -13,7 +13,7 @@
     <p class="eyebrow">INDEXTABLES · SYNTHETIC DATA DEMO</p>
     <h1>Support case search</h1>
     <p>A new batch starts parallel work. Your cases become searchable only when the index and reference agree.</p>
-    <p class="source">{{ source }}</p>
+    <p class="source">{{ source }} · {{ mode }}</p>
   </div>
 </header>
 <main class="frame">
@@ -25,9 +25,10 @@
         <input id="seed" name="seed" type="number" min="0" max="1000000" value="42" required aria-describedby="seed-help">
         <p id="seed-help" class="hint">Use the same seed to generate the same case descriptions.</p>
       </div>
-      <button class="primary" type="submit">Drop new batch</button>
+      <button id="drop-button" class="primary" type="submit" aria-describedby="batch-availability">Drop new batch</button>
     </form>
     <p id="notice" role="status"></p>
+    <p id="batch-availability" class="hint" aria-live="polite"></p>
   </section>
   <section class="card" aria-labelledby="runs-title">
     <h2 id="runs-title">Run ledger</h2>

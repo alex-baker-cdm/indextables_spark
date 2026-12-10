@@ -1,13 +1,13 @@
-# How this maps to Devin bots
+# Devin roles in the support case demo
 
-The web dashboard is a runnable local simulation of the roles below. Its workers are Python threads, **not live Devin sessions or linked automations**.
+Omit `--local` to run real Devin sessions. In `--local` mode the same dashboard labels the partition workers as local; it does not claim those threads are Devin sessions.
 
-| Role | What runs in v1 | Devin equivalent |
-|---|---|---|
-| Event-driven intake | After the batch transaction commits, the coordinator sees its ID in the source table | A trusted batch-committed event starts a Devin Automation. Give it the batch ID and sandbox source, not secrets in the payload. |
-| Export and index east / west | Two concurrent workers unload their region to Parquet and build a separate Spark/IndexTables shard | Two child sessions own separate task scopes and output prefixes. Both receive the same batch ID; neither writes the other shard. |
-| Reference | A concurrent worker queries the source by phrase and region, returning IDs and grouped counts | A separate child session runs read-only SQL (Snowflake MCP once configured) and outputs results independently from the index workers. |
-| Long-running coordinator | SQLite tracks queued/running/complete steps; resume scans incomplete batches | A durable session journals child session IDs and watches for completions, with a timeout and explicit escalation. Deliver each batch ID once or deduplicate replay. |
-| Publication | A code-level gate compares IDs and counts, and requires the needle before updating the searchable pointer | Keep the publication rule deterministic; a Devin session reports the evidence but cannot bypass the gate. |
+| Role | Live Devin mode |
+|---|---|
+| Event-driven intake | A committed batch writes an S3 marker. The coordinator watches the landing prefix and claims the batch by ID, not by repeated UI clicks. |
+| East and west bots | Concurrent Devin v1 API sessions each run `worker.py` on their own S3 input and output paths. They export Parquet, build a Spark/IndexTables shard, and return their indexed IDs and grouped counts. |
+| Reference | The coordinator runs a separate query against DuckDB or Snowflake in parallel with the partitions. |
+| Long-running coordinator | A Python process journals session IDs in SQLite, polls status, bounds the time/cost of each session, and resumes incomplete runs. It is not itself a Devin session. |
+| Publication gate | The coordinator downloads the shards, re-queries them, and compares IDs and counts to the reference. Devin session output cannot bypass this gate. |
 
-For a Capital One rehearsal, show the commit, the parallel workers, then the decision to publish. Avoid claiming that local worker execution is evidence of a real Devin Automation or that DuckDB is a connected Snowflake warehouse.
+For the rehearsal, show the S3 arrival, open both session links, and then show the parity decision. If the API credential is unavailable, explicitly switch to `--local` and call it a fallback, not a live Devin run.

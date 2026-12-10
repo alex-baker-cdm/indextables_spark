@@ -17,6 +17,11 @@ LOGGER = logging.getLogger(__name__)
 PROVIDER = "io.indextables.spark.core.IndexTables4SparkTableProvider"
 EXTENSION = "io.indextables.extensions.IndexTablesSparkExtensions"
 STEPS = ("reference", "export-east", "export-west", "index-east", "index-west", "parity")
+ACTIVE = ("landing", "running")
+
+
+class BatchInProgress(Exception):
+    pass
 
 
 def timestamp():
@@ -43,6 +48,14 @@ class Ledger:
                     updated TEXT NOT NULL,
                     PRIMARY KEY (batch_id, step)
                 );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    batch_id TEXT NOT NULL REFERENCES runs(batch_id),
+                    region TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    PRIMARY KEY (batch_id, region)
+                );
             """)
 
     def connection(self):
@@ -52,12 +65,40 @@ class Ledger:
 
     def claim(self, batch_id):
         with closing(self.connection()) as conn, conn:
-            inserted = conn.execute("INSERT OR IGNORE INTO runs VALUES (?, 'running', ?, NULL, NULL)",
-                                    (batch_id, timestamp())).rowcount
+            conn.execute("BEGIN IMMEDIATE")
+            inserted = conn.execute(
+                "UPDATE runs SET status = 'running' WHERE batch_id = ? AND status = 'landing'", (batch_id,),
+            ).rowcount
+            if not inserted and not self.active(conn):
+                inserted = conn.execute("INSERT OR IGNORE INTO runs VALUES (?, 'running', ?, NULL, NULL)",
+                                        (batch_id, timestamp())).rowcount
             if inserted:
                 conn.executemany("INSERT INTO steps VALUES (?, ?, 'queued', ?)",
                                  [(batch_id, name, timestamp()) for name in STEPS])
             return bool(inserted)
+
+    def reserve(self, batch_id):
+        with closing(self.connection()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self.active(conn):
+                raise BatchInProgress
+            conn.execute("INSERT INTO runs VALUES (?, 'landing', ?, NULL, NULL)", (batch_id, timestamp()))
+
+    def active(self, conn=None):
+        if conn is None:
+            with closing(self.connection()) as connection:
+                return self.active(connection)
+        return conn.execute("SELECT 1 FROM runs WHERE status IN (?, ?) LIMIT 1", ACTIVE).fetchone() is not None
+
+    def release_landing(self, batch_id):
+        with closing(self.connection()) as conn, conn:
+            conn.execute("DELETE FROM runs WHERE batch_id = ? AND status = 'landing'", (batch_id,))
+
+    def reconcile_landings(self, committed):
+        with closing(self.connection()) as conn, conn:
+            for (batch,) in conn.execute("SELECT batch_id FROM runs WHERE status = 'landing'").fetchall():
+                if batch not in committed:
+                    conn.execute("DELETE FROM runs WHERE batch_id = ?", (batch,))
 
     def resume(self):
         with closing(self.connection()) as conn, conn:
@@ -69,6 +110,17 @@ class Ledger:
         with closing(self.connection()) as conn, conn:
             conn.execute("UPDATE steps SET status = ?, updated = ? WHERE batch_id = ? AND step = ?",
                          (status, timestamp(), batch_id, name))
+
+    def session(self, batch_id, region):
+        with closing(self.connection()) as conn:
+            row = conn.execute("SELECT * FROM sessions WHERE batch_id = ? AND region = ?", (batch_id, region)).fetchone()
+            return dict(row) if row else None
+
+    def save_session(self, batch_id, region, session_id, url, status):
+        with closing(self.connection()) as conn, conn:
+            conn.execute("""INSERT INTO sessions VALUES (?, ?, ?, ?, ?)
+                            ON CONFLICT(batch_id, region) DO UPDATE SET status = excluded.status""",
+                         (batch_id, region, session_id, url, status))
 
     def finish(self, batch_id, status, parity=None):
         with closing(self.connection()) as conn, conn:
@@ -87,6 +139,10 @@ class Ledger:
                 run["parity"] = json.loads(run["parity"]) if run["parity"] else None
                 run["steps"] = [dict(row) for row in conn.execute(
                     "SELECT step, status, updated FROM steps WHERE batch_id = ? ORDER BY rowid", (run["batch_id"],)
+                )]
+                run["sessions"] = [dict(row) for row in conn.execute(
+                    "SELECT region, session_id, url, status FROM sessions WHERE batch_id = ? ORDER BY region",
+                    (run["batch_id"],),
                 )]
                 result.append(run)
             return result
@@ -158,23 +214,40 @@ class Coordinator:
         self.ledger = Ledger(self.root / "ledger.sqlite3")
         self.poll_interval = poll_interval
         self.stop = threading.Event()
+        self.land_lock = threading.Lock()
 
     def drop(self, seed):
         batch = uuid4().hex[:12]
-        self.source.land(generate(batch, seed))
+        if not self.land_lock.acquire(blocking=False):
+            raise BatchInProgress
+        try:
+            self.ledger.reserve(batch)
+            try:
+                self.land(batch, seed)
+            except Exception:
+                self.ledger.release_landing(batch)
+                raise
+        finally:
+            self.land_lock.release()
         return batch
+
+    def land(self, batch, seed):
+        self.source.land(generate(batch, seed))
 
     def watch(self):
         for batch in self.ledger.resume():
             self.process(batch)
         while not self.stop.is_set():
             try:
-                for (batch,) in self.source.pending():
+                for (batch,) in self.pending():
                     if re.fullmatch(r"[0-9a-f]{12}", batch) and self.ledger.claim(batch):
                         self.process(batch)
             except Exception as exc:
                 LOGGER.error("Source watcher paused: %s", type(exc).__name__)
             self.stop.wait(self.poll_interval)
+
+    def pending(self):
+        return self.source.pending()
 
     def track(self, batch, name, fn, *args):
         self.ledger.step(batch, name, "running")
@@ -216,6 +289,7 @@ class Coordinator:
 
     def process(self, batch):
         try:
+            self.prepare(batch)
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix=batch) as bots:
                 reference = bots.submit(self.track, batch, "reference", self.source.reference, batch)
                 workers = [bots.submit(self.region, batch, region) for region in REGIONS]
@@ -229,6 +303,9 @@ class Coordinator:
         except Exception as exc:
             self.ledger.finish(batch, "could not complete")
             LOGGER.error("Batch %s stopped: %s", batch, type(exc).__name__)
+
+    def prepare(self, batch):
+        pass
 
     def search(self, query):
         query_words = words(query)

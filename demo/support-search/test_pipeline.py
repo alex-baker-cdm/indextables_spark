@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app import create_app
 from pipeline import Coordinator
+from remote import RemoteCoordinator
 from sources import REGIONS, DuckSource, generate
 
 
@@ -82,3 +83,37 @@ class PipelineTest(unittest.TestCase):
     def test_routes_reject_bad_inputs(self):
         self.assertEqual(self.client.post("/api/batches", json={"seed": True}).status_code, 400)
         self.assertEqual(self.client.get("/api/search?q=!!!").status_code, 400)
+
+    def test_drops_rejected_while_landing_or_running(self):
+        initial = self.client.post("/api/batches", json={"seed": 42})
+        batch = initial.json["batch"]
+        for status in ("landing", "running"):
+            self.assertTrue(self.client.get("/api/runs").json["active"])
+            self.assertEqual(self.coordinator.ledger.recent()[0]["status"], status)
+            self.assertEqual(self.client.post("/api/batches", json={"seed": 43}).status_code, 409)
+            if status == "landing":
+                self.assertTrue(self.coordinator.ledger.claim(batch))
+        self.assertEqual(self.source.pending(), [(batch,)])
+        self.coordinator.process(batch)
+        self.assertFalse(self.client.get("/api/runs").json["active"])
+        self.assertEqual(self.client.post("/api/batches", json={"seed": 43}).status_code, 202)
+
+    def test_remote_session_ids_are_reused_and_appear_in_ledger(self):
+        from unittest.mock import Mock
+
+        store, devin = Mock(), Mock()
+        store.bucket, store.prefix = "demo-bucket", "example"
+        devin.create.side_effect = lambda batch, region, prompt, namespace: {
+            "session_id": f"session-{region}", "url": f"https://app.devin.ai/sessions/session-{region}",
+        }
+        coordinator = RemoteCoordinator(self.root, self.source, self.index, store, devin, "worker-branch")
+        batch = coordinator.drop(42)
+        store.write.assert_called_once_with(f"landed/{batch}.json", {"batch": batch})
+        self.assertTrue(coordinator.ledger.claim(batch))
+        coordinator.prepare(batch)
+        for region in REGIONS:
+            record = coordinator.dispatch(batch, region)
+            self.assertEqual(record, coordinator.dispatch(batch, region))
+        self.assertEqual(devin.create.call_count, 2)
+        sessions = self.client.get("/api/runs").json["runs"][0]["sessions"]
+        self.assertEqual([session["session_id"] for session in sessions], ["session-east", "session-west"])

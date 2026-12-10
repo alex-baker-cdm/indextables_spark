@@ -40,6 +40,7 @@ input, button { font: inherit; min-height: 3rem; }
 input { border: 1px solid var(--sky-secondary); border-radius: var(--sky-radius-field); padding: var(--sky-space-8) var(--sky-space-12); max-width: 100%; }
 button { border: 1px solid var(--sky-text); border-radius: var(--sky-radius-pill); background: var(--sky-card); color: var(--sky-text); padding-inline: var(--sky-space-24); margin-top: var(--sky-space-32); cursor: pointer; }
 .primary { background: var(--sky-navy); color: var(--sky-inverse); border-color: transparent; }
+.primary:disabled { cursor: not-allowed; opacity: .65; }
 :focus-visible { outline: 2px solid var(--sky-focus); outline-offset: 2px; }
 .hint { color: var(--sky-secondary); font: var(--sky-type-callout); }
 .run { padding-block: var(--sky-space-16); border-top: 1px solid var(--sky-divider); }
