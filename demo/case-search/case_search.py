@@ -18,7 +18,7 @@ import yaml
 from agent_state import AgentState
 from dashboard import serve
 from delivery import Delivery
-from engines import DEFAULT_SOURCE, PHRASES, SUMMARY_COLUMNS, DuckEngine, DuckSummaries, SnowEngine, SparkEngine, manifest, seed, source_uri
+from engines import DEFAULT_SOURCE, PHRASES, SEARCH_SAMPLE_LIMIT, SUMMARY_COLUMNS, DuckEngine, DuckSummaries, SnowEngine, SparkEngine, manifest, seed, source_uri
 from live_release import LIVE_DAY, land, read_release
 from watcher import tick
 
@@ -146,25 +146,28 @@ class Service:
         return len(self.query("summary", query_type="rollup_validation"))
 
     def search_events(self, phrase, day, product):
+        release = read_release(self)
+        settings = self.settings
+        targets = [(settings["index_mode"], settings["prewarm"], settings["fastfields"], None)]
+        if release and (day is None or day == release["day"]):
+            targets.append(("text", False, "hybrid", release["source"]))
+        samples = []
+
         def run():
             self.check_route()
-            output = self.index().query(self.settings["index_mode"], phrase, self.settings["prewarm"],
-                                        details=True, day=day, product=product, fastfields=self.settings["fastfields"])
-            release = read_release(self)
-            if release and (day is None or day == release["day"]):
-                output += self.index().query("text", phrase, details=True, day=day, product=product,
-                                             source=release["source"])
-            return output[:12]
-        return self.measure("indextables", "search_events", run)
+            for mode, prewarm, fastfields, source in targets:
+                samples.append(self.index().query(mode, phrase, prewarm, details=True, day=day,
+                                                  product=product, fastfields=fastfields, source=source))
+            return [row for sample in samples for row in sample][:SEARCH_SAMPLE_LIMIT]
 
-    def count_event_matches(self, phrase, day, product):
-        self.check_route()
+        output = self.measure("indextables", "search_events", run)
         engine = self.index()
-        release = read_release(self)
-        total = engine.count_matches(self.settings["index_mode"], phrase, day, product, self.settings["fastfields"])
-        if release and (day is None or day == release["day"]):
-            total += engine.count_matches("text", phrase, day, product, source=release["source"])
-        return total
+        total = sum(
+            len(sample) if len(sample) < SEARCH_SAMPLE_LIMIT else
+            engine.count_matches(mode, phrase, day, product, fastfields, source=source)
+            for (mode, _, fastfields, source), sample in zip(targets, samples)
+        )
+        return total, output
 
     def scoped(self):
         return self.measure("indextables", "scoped_text", lambda: self.index().query(
@@ -526,8 +529,7 @@ def main():
                 result(args.output, {"source": args.source, "alerts": detect(service.query("summary"))})
             elif args.command == "search-events":
                 columns = ("event_id ts product service customer_id payment_id status error_code message payload latency_ms").split()
-                total = service.count_event_matches(args.phrase, args.day, args.product)
-                rows = service.search_events(args.phrase, args.day, args.product)
+                total, rows = service.search_events(args.phrase, args.day, args.product)
                 result(None, {"summary": f"{total:,} matches (showing {len(rows)})", "total_matches": total,
                               "rows": [dict(zip(columns, row)) for row in rows]})
             elif args.command == "bench":

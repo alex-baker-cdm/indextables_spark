@@ -12,6 +12,7 @@ import duckdb
 
 
 PHRASES = ("processor timeout", "retry queue", "gateway upgrade")
+SEARCH_SAMPLE_LIMIT = 12
 DEFAULT_SOURCE = "s3://devin-capone-support-search-438468714515/payment-events/v1"
 PARITY_SCOPE = 'phrase "processor timeout", product card, ts in [2026-01-14, 2026-01-15), no LIMIT'
 SUMMARY_COLUMNS = "event_day, product, service, attempted, failed, failure_rate, p95_latency_ms"
@@ -403,7 +404,7 @@ class SparkEngine:
                    "error_code, message, payload, latency_ms" if details else "event_id")
         if not push_scope:
             columns = "event_id, product, CAST(to_date(ts) AS STRING) AS event_day"
-        suffix = " LIMIT 12" if details else ""
+        suffix = f" LIMIT {SEARCH_SAMPLE_LIMIT}" if details else ""
         filters = ""
         if day and push_scope:
             if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
