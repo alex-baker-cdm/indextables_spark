@@ -1,13 +1,53 @@
 # Spark Parquet scan versus IndexTables
 
+## Realistic EMR fixture: 55M rows, 23.01 GB
+
+**At 23 GB of high-cardinality payment events, both IndexTables companion
+modes beat plain Spark Parquet on cold text search and full-row retrieval
+by payment ID. They did not beat Spark on cold checksum or SUM-only p50.**
+The [wide-event report](scale-benchmark-emr-wide.md) has all four
+five-pair tables, including p50/p95, instrumented S3 bytes, executor
+CPU, build metrics and raw output.
+
+The fixture has 400 Zstandard Parquet files, about 418 compressed bytes
+per row, distinct event messages and shuffled numeric payment IDs.
+EMR 7.6.0 used Spark 3.5.3 on YARN with one `m5d.xlarge` primary and
+four `r5d.2xlarge` core nodes. Both modes used the released 0.5.5 JAR,
+Arrow, `message:text`, `TARGET INPUT SIZE 2G`, no merge and an explicit
+NVMe L2 path under `/mnt/tmp`. Each mode used five independent cold
+applications per query and five paired warm samples in the same
+application; all timed signatures matched.
+
+| Query | Cold Spark / HYBRID p50 (s) | Cold Spark / DISABLED p50 (s) | Warm Spark / HYBRID p50 (s) | Warm Spark / DISABLED p50 (s) |
+|---|---:|---:|---:|---:|
+| Rare timeout | 16.851 / 8.031 | 16.939 / 8.466 | 14.255 / 0.394 | 14.271 / 0.460 |
+| Scoped common phrase | 14.802 / 8.660 | 14.800 / 8.813 | 11.233 / 0.727 | 11.217 / 0.713 |
+| Full payment row | 6.719 / 2.760 | 6.710 / 2.594 | 4.237 / 0.145 | 4.293 / 0.156 |
+| Payment checksum aggregate | 3.107 / 21.277 | 3.024 / 3.520 | 0.591 / 0.376 | 0.570 / 0.398 |
+| Payment SUM only | 2.920 / 3.394 | 2.982 / 3.413 | 0.532 / 0.360 | 0.552 / 0.363 |
+
+Warm Spark means repeated plain scans in one application, with no
+explicit Spark data caching; the relative contributions of JVM/JIT,
+metadata, filesystem or other effects were not measured. DISABLED
+completed PREWARM on all 11 splits; HYBRID's PREWARM did not return, so
+the HYBRID warm table excludes one untimed query pair per shape instead.
+The four profiled HYBRID cold checksums recorded 88 L2 misses; the five
+warm checksums recorded 110 hits and zero misses. DISABLED did not emit
+hit/miss keys. Its 6.494 s rare and 4.742 s scoped-common p95s were the
+first timed samples, which still fetched 49.6 MB and 32.7 MB from S3.
+Why those reads remained after PREWARM, and how much latency they
+contributed, is unknown.
+
+## Earlier narrow fixture: local Spark
+
 Both paths query the same synthetic S3 Parquet using Spark 3.5.3 and the IndexTables 0.5.5 companion. We alternate engine order and measure five warm-session samples per query after a parity/warm-up execution. Each query returns the same count, sum, minimum and maximum of event IDs; this is a bounded correctness check, not exact set equality. Nearest-rank p95 is the maximum at five samples. These are local Spark measurements, not a Spark cluster or a concurrency test.
 
 | Rows | Query | Spark Parquet p50 / p95 (ms) | IndexTables p50 / p95 (ms) | Matches |
 | ---: | --- | ---: | ---: | ---: |
-| 2,000,000 | Payment ID | 1,932.158 / 2,258.161 | 538.385 / 1,275.115 | 1 |
+| 2,000,000 | Payment checksum aggregate | 1,932.158 / 2,258.161 | 538.385 / 1,275.115 | 1 |
 | 2,000,000 | Rare processor timeout | 2,905.908 / 2,988.182 | 374.576 / 390.843 | 480 |
 | 2,000,000 | Common phrase, day + product | 3,232.473 / 8,569.103 | 477.640 / 587.539 | 47,134 |
-| 20,000,000 | Payment ID | 6,989.400 / 8,975.875 | 526.915 / 545.202 | 1 |
+| 20,000,000 | Payment checksum aggregate | 6,989.400 / 8,975.875 | 526.915 / 545.202 | 1 |
 | 20,000,000 | Rare processor timeout | 7,417.535 / 7,854.070 | 468.078 / 514.083 | 4,780 |
 | 20,000,000 | Common phrase, day + product | 9,984.377 / 10,292.207 | 745.670 / 958.351 | 471,364 |
 
@@ -17,19 +57,19 @@ The [2M raw results](scale-benchmark-2m.json) reused the original eight-file fix
 
 The [20M raw results](scale-benchmark-20m.json) used **308,789,906 bytes of Parquet** across 20 files and **883,422,305 bytes of companion data**. The build reported **94,380 ms** for five splits. The unpartitioned Parquet path selected all 20 files for all three queries; the selected file lengths do not represent transferred bytes. IndexTables median latency was 13–16× lower than the unindexed scan at 20M on this fixture. The 200M run was assigned to the separate EMR benchmark and was not attempted locally.
 
-## AWS EMR: baseline configuration
+## Earlier narrow fixture: AWS EMR
 
 EMR 7.6.0 in `us-east-1` ran Spark 3.5.3 on YARN with IndexTables 0.5.5, one on-demand `m5.xlarge` primary and two on-demand `m5.2xlarge` core nodes. For each scale, both routes read the same synthetic S3 Parquet files in the same Spark session. The parity and warm-up pass and each timed pair matched on count, sum, minimum and maximum of event IDs. The 2M and 20M measurements use five samples per route (p95 is the maximum); 200M uses 20 samples per route (nearest-rank p95 is the 19th of 20). Local medians are context, not normalized cluster comparisons.
 
 | Rows | Query | EMR Spark Parquet p50 / p95 (ms) | EMR IndexTables p50 / p95 (ms) | Local p50 Spark / IndexTables (ms) | Matches |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 2M | Payment ID | 394.885 / 639.873 | 7,227.705 / 8,023.531 | 1,932.158 / 538.385 | 1 |
+| 2M | Payment checksum aggregate | 394.885 / 639.873 | 7,227.705 / 8,023.531 | 1,932.158 / 538.385 | 1 |
 | 2M | Rare processor timeout | 344.522 / 430.939 | 886.904 / 981.924 | 2,905.908 / 374.576 | 480 |
 | 2M | Common phrase, day + product | 393.689 / 415.357 | 941.948 / 995.588 | 3,232.473 / 477.640 | 47,134 |
-| 20M | Payment ID | 766.936 / 914.467 | 14,169.997 / 15,837.625 | 6,989.400 / 526.915 | 1 |
+| 20M | Payment checksum aggregate | 766.936 / 914.467 | 14,169.997 / 15,837.625 | 6,989.400 / 526.915 | 1 |
 | 20M | Rare processor timeout | 574.270 / 696.148 | 881.863 / 1,027.907 | 7,417.535 / 468.078 | 4,780 |
 | 20M | Common phrase, day + product | 846.547 / 919.735 | 924.093 / 1,124.977 | 9,984.377 / 745.670 | 471,364 |
-| 200M | Payment ID | 1,728.999 / 3,700.477 | 92,849.084 / 180,753.677 | — | 1 |
+| 200M | Payment checksum aggregate | 1,728.999 / 3,700.477 | 92,849.084 / 180,753.677 | — | 1 |
 | 200M | Rare processor timeout | 1,532.085 / 1,950.838 | 2,071.088 / 2,245.610 | — | 47,620 |
 | 200M | Common phrase, day + product | 3,692.596 / 4,279.182 | 3,834.121 / 4,028.586 | — | 4,713,814 |
 
@@ -39,7 +79,18 @@ EMR 7.6.0 in `us-east-1` ran Spark 3.5.3 on YARN with IndexTables 0.5.5, one on-
 | [20M](scale-benchmark-emr-20m.json) | 20 | 308,789,575 | 883,289,197 | 5 | 82,841.468 |
 | [200M](scale-benchmark-emr-200m.json) | 200 | 3,244,265,351 | 9,082,960,730 | 49 | 477,473.762 |
 
-**No median-latency crossover through 200M.** Spark won all nine comparisons at p50. The sole IndexTables p95 win was the 200M common-phrase query (about 5.9% lower p95, but 3.8% higher p50). This result applies to the measured workload, not to all IndexTables or Spark workloads. The payment-ID scan returned one row; the IndexTables plan metrics do not report how many splits were opened. YARN recorded executor exits with code 137 during the 200M application; the failure cause and its latency contribution were not established by this run.
+**No median-latency crossover through 200M on this narrow fixture.**
+Spark won all nine comparisons at p50. The sole IndexTables p95 win
+was the 200M common-phrase query (about 5.9% lower p95, but 3.8% higher
+p50). Row count overstated the scan workload: 200M rows compressed
+to 3.24 GB, about 16 bytes per row, and `message` had only four distinct
+values, a dictionary-friendly workload rather than a scan over distinct
+event text. The cluster had no NVMe instance storage, the harness did
+not specify a YARN L2 path, and no explicit PREWARM ran. L2 activation
+was not verified. The payment query was a four-aggregate checksum over
+one match, not a full-row lookup. YARN recorded executor exits with code
+137 during the 200M application; the cause and latency impact were not
+established.
 
 The EMR step completed at 02:36:28 UTC on 10 December 2026. AWS confirmed cluster `j-02958163JRMRS1KF27HJ` was `TERMINATED` at 02:37:53 UTC (`ALL_STEPS_COMPLETED`). Its creation-to-termination duration was about 69 minutes (1.15 hours); approximate cost was **$1.45** at public on-demand rates ($1.20/hour for EC2 plus EMR, about $0.064/hour for EBS and public IPv4), excluding S3 requests and storage. The 30-minute idle auto-termination policy was a backstop; the cluster shut down after the step.
 

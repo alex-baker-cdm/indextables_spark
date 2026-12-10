@@ -67,6 +67,13 @@ CPU summed over the cluster, excluding native background threads.
 
 ## Warm, explicit NVMe cache
 
+IndexTables kept the explicit NVMe L2 path in both warm applications.
+For Spark, warm means repeated unindexed Parquet scans in an already
+running application. The harness did not persist or cache the Spark
+DataFrame, and the text scans still read approximately the same S3
+bytes as cold. The experiment did not isolate JVM/JIT, metadata,
+filesystem or other sources of the lower warm Spark latency.
+
 HYBRID's `PREWARM INDEXTABLES CACHE ... FOR SEGMENTS (TERM_DICT, POSTINGS,
 FAST_FIELD)` did not return before cancellation. The step started seven
 prewarm tasks on four hosts and was cancelled after seven minutes
@@ -76,9 +83,12 @@ timed pairs instead. The logs establish the point where the step stopped
 making progress, not why.
 
 DISABLED's PREWARM completed successfully for all 11 splits across four
-hosts. The first timed text queries still read 49.6 MB (rare) and
-32.7 MB (scoped common) from S3. Later repeats brought the median
-instrumented S3 read to zero. The two modes did not use equivalent warming
+hosts. Its slowest samples were the first timed rare (6.494 s) and
+scoped-common (4.742 s) queries; they still read 49.6 MB and 32.7 MB
+from S3 respectively. Later repeats brought the median instrumented S3
+read to zero. Why those first queries still read S3 after PREWARM, and
+how much of their elapsed time those reads explain, is unknown.
+The two modes did not use equivalent warming
 procedures; compare each with its paired Spark result, not with the other
 mode's warm tail.
 
@@ -185,4 +195,5 @@ $3.163/hour for on-demand EC2 plus EMR in us-east-1, plus about $0.033/hour
 for five 15 GiB gp3 root volumes and five public IPv4 addresses. The
 estimate uses the EC2 launch time through EMR termination and excludes
 S3 requests and storage. The failed initial launch provisioned no EC2
-instances.
+instances. Including the [earlier narrow run and diagnostic](scale-benchmark.md),
+the total estimate is **$8.39** (about **3.45 cluster-hours**), excluding S3.
