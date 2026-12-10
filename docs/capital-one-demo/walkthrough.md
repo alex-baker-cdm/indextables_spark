@@ -2,6 +2,8 @@
 
 Run commands from `demo/case-search` in the [configured demo shell](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-2-capone-support-search-demo/demo/case-search/README.md#set-up-and-run).
 
+**Timing:** Start the live run in beat 1; the dress-rehearsal investigation took ~2 min from alert to verdicts, so beats 2–4 give it time before you return in beat 5.
+
 1. **Start live — planted incident** — `python case_search.py --jar indextables.jar live --day 2026-01-15` (~25–45 s).\
    “I’ll land 168,000 synthetic events while we talk; the C1 demo prep Bot is our long-running agent and stays on duty throughout the demo.”
 2. **Explain the setup** — [Open the diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/architecture.png).\
@@ -21,6 +23,7 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 - **How was the bug found?** The watch loop compared the index results with raw Parquet and reported the mismatch. [Bug fix](https://github.com/alex-baker-cdm/indextables_spark/pull/3)
 - **Why didn’t pruning make it faster?** Skipping index files didn’t remove the repeated transaction-log listings. [Listing reuse](https://github.com/alex-baker-cdm/indextables_spark/pull/7)
 - **Does IndexTables beat a scan?** Not at median latency on this EMR data and cluster, at any measured size. [Benchmark](https://github.com/alex-baker-cdm/indextables_spark/commit/69d79b24620ecb0be56424a41c758318c5f8574b)
+- **What if the live investigation stalls?** Select **Show rehearsals** on the dashboard, or open the [confirmed routing lead](https://devin-gtm.devinenterprise.com/sessions/3dda91f4c24340f6aa596ef42fee2ede).
 - **What if the dashboard is down?** With AWS sign-in and the Session Manager plugin, run `aws ssm start-session --region us-east-1 --target i-0981094e9f6daa92a --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8711"],"localPortNumber":["18711"]}'`, then open [the EC2 dashboard](http://127.0.0.1:18711). Tested from the demo machine only.
 
 [Demo reference: measurements, rehearsal and troubleshooting](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/reference.md)
