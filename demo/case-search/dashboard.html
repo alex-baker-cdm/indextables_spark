@@ -328,12 +328,18 @@ function render(data) {
   renderTimeline(data);
   const candidates = {'optimized.yaml':'Structured full-text comparator', 'scoped-timeout-search.yaml':'Scoped timeout search',
     'parquet-fastfields.yaml':'Parquet fast fields', 'prewarm-index.yaml':'Prewarm IndexTables', 'snowflake-result-cache.yaml':'Snowflake result cache'};
-  table('rounds', ['Candidate', 'Before → after', 'Result'], data.rounds.map(row => [
+  const rounds = data.rounds.map(row => [
     row.candidate === 'reuse-index-plan.yaml' ? [['Plan reuse (PR #5)', pr(5)]] : (candidates[row.candidate] ?? row.candidate),
     row.candidate === 'reuse-index-plan.yaml' ? 'p50: 581 → 115 ms · p95: 797 → 142 ms (30 samples per path)'
       : row.before_p95 == null ? '—' : 'p95: ' + Math.round(row.before_p95) + ' → ' + Math.round(row.after_p95) + ' ms',
     (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason,
-  ]));
+  ]);
+  rounds.push([
+    [['Snowflake session reuse (PR #10)', pr(10)]],
+    '/api/status p50: 4,262 → 667 ms · p95: 5,341 → 1,154 ms (30 requests per path)',
+    'Kept: Reusing the Snowflake session avoids reconnecting and reinitializing state on each dashboard refresh.',
+  ]);
+  table('rounds', ['Candidate', 'Before → after', 'Result'], rounds);
 }
 async function refresh() {
   try {
