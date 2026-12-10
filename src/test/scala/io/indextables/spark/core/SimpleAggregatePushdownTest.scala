@@ -214,6 +214,45 @@ class SimpleAggregatePushdownTest extends TestBase with io.indextables.spark.tes
       }
     }
 
+  for {
+    layout <- Seq("PARQUET_ONLY", "HYBRID", "DISABLED")
+    arrow  <- Seq(true, false)
+  }
+    test(s"filtered COUNT of a non-null column should match Parquet ($layout, Arrow=$arrow)") {
+      assume(isNativeLibraryAvailable(), "Native Tantivy library not available - skipping integration test")
+
+      withTempPath { source =>
+        withTempPath { index =>
+          val data = spark.range(42, 45, 1, 1).select(
+            when(col("id") =!= 42, col("id")).as("payment_id"),
+            col("id").as("event_id"),
+            (col("id") + 65).as("latency_ms")
+          )
+          data.write.mode(SaveMode.Overwrite).parquet(source)
+          spark
+            .sql(s"BUILD INDEXTABLES COMPANION FOR PARQUET '$source' FASTFIELDS MODE $layout AT LOCATION '$index'")
+            .collect()
+
+          val indexed = spark.read
+            .format(INDEXTABLES_FORMAT)
+            .schema(data.schema)
+            .option("spark.indextables.read.mode", "complete")
+            .option("spark.indextables.read.aggregation.arrowFfi.enabled", arrow.toString)
+            .load(index)
+          def query(df: DataFrame): DataFrame =
+            df.where("event_id = 42").selectExpr("COUNT(payment_id)", "COUNT(event_id)", "SUM(latency_ms)")
+
+          val expected = query(spark.read.parquet(source)).collect().toSeq
+          expected shouldBe Seq(Row(0L, 1L, 107L))
+          val actual = query(indexed)
+          actual.queryExecution.executedPlan.toString should include(
+            "IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(payment_id), COUNT(*), SUM(latency_ms)]]"
+          )
+          actual.collect().toSeq shouldBe expected
+        }
+      }
+    }
+
   private def createTestData(): DataFrame = {
     import org.apache.spark.sql.types._
     import org.apache.spark.sql.Row
