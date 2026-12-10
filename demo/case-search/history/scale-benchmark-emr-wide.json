@@ -1,0 +1,630 @@
+{
+  "fixture": {
+    "rows": 55000000,
+    "files": 400,
+    "generator": "wide-v1",
+    "data_bytes": 23011251916,
+    "timeout_ms": 200,
+    "schema": "struct<event_id:bigint,ts:timestamp,product:string,service:string,customer_id:bigint,payment_id:bigint,status:string,error_code:string,message:string,payload:string,latency_ms:bigint>"
+  },
+  "builds": {
+    "hybrid": {
+      "target": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid",
+      "sql": "BUILD INDEXTABLES COMPANION FOR PARQUET 's3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/data'\n        INDEXING MODES ('message':'text')\n        FASTFIELDS MODE HYBRID\n        TARGET INPUT SIZE 2G\n        AT LOCATION 's3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid'",
+      "jobs": [
+        {
+          "table_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid",
+          "source_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/data",
+          "status": "success",
+          "source_version": null,
+          "splits_created": 11,
+          "splits_invalidated": 0,
+          "parquet_files_indexed": 400,
+          "parquet_bytes_downloaded": 23011251916,
+          "split_bytes_uploaded": 3078134812,
+          "duration_ms": 195921,
+          "message": "Synced 400 parquet files into 11 companion splits"
+        }
+      ],
+      "wall_ms": 198204.938,
+      "index_bytes": 3078134812,
+      "split_sizes_bytes": [
+        276822398,
+        276980919,
+        277016423,
+        277018365,
+        277030933,
+        277075995,
+        277102553,
+        284424537,
+        284805323,
+        284880895,
+        284976471
+      ]
+    },
+    "disabled": {
+      "target": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-disabled",
+      "sql": "BUILD INDEXTABLES COMPANION FOR PARQUET 's3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/data'\n        INDEXING MODES ('message':'text')\n        FASTFIELDS MODE DISABLED\n        TARGET INPUT SIZE 2G\n        AT LOCATION 's3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-disabled'",
+      "jobs": [
+        {
+          "table_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-disabled",
+          "source_path": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/data",
+          "status": "success",
+          "source_version": null,
+          "splits_created": 11,
+          "splits_invalidated": 0,
+          "parquet_files_indexed": 400,
+          "parquet_bytes_downloaded": 23011251916,
+          "split_bytes_uploaded": 3720461076,
+          "duration_ms": 223239,
+          "message": "Synced 400 parquet files into 11 companion splits"
+        }
+      ],
+      "wall_ms": 225624.76,
+      "index_bytes": 3720461076,
+      "split_sizes_bytes": [
+        334206303,
+        334420704,
+        334428284,
+        334589313,
+        334967824,
+        335162999,
+        335262238,
+        343596853,
+        344425533,
+        344694830,
+        344706195
+      ]
+    }
+  },
+  "runs": [
+    {
+      "mode": "HYBRID",
+      "phase": "cold",
+      "cache": "explicit",
+      "application_id": "application_1796871957075_0005",
+      "queries": {
+        "rare_error": {
+          "spark": {
+            "samples": [
+              {
+                "job_group": "cold/rare_error/spark/0",
+                "wall_ms": 17363.74,
+                "rows": [
+                  [
+                    550,
+                    15097952925,
+                    0,
+                    54901647
+                  ]
+                ],
+                "per_jvm": {
+                  "4": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5646570969
+                  },
+                  "2": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5420744184
+                  },
+                  "1": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5985390763
+                  },
+                  "3": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5533635834
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 22586341750,
+                "scan": [
+                  {
+                    "node": "Scan parquet ",
+                    "numFiles": 400,
+                    "filesSize": 23011251916,
+                    "numOutputRows": 55000000
+                  }
+                ],
+                "executor_cpu_seconds": 121.903544251
+              }
+            ],
+            "p50_ms": 17363.74,
+            "p95_ms": 17363.74
+          },
+          "index": {
+            "samples": [
+              {
+                "job_group": "cold/rare_error/index/0",
+                "wall_ms": 10729.116,
+                "rows": [
+                  [
+                    550,
+                    15097952925,
+                    0,
+                    54901647
+                  ]
+                ],
+                "per_jvm": {
+                  "1": {
+                    "native_s3_bytes": 15054846,
+                    "s3a_bytes": 0
+                  },
+                  "3": {
+                    "native_s3_bytes": 15165457,
+                    "s3a_bytes": 0
+                  },
+                  "4": {
+                    "native_s3_bytes": 9924090,
+                    "s3a_bytes": 0
+                  },
+                  "2": {
+                    "native_s3_bytes": 15048625,
+                    "s3a_bytes": 0
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 55193018,
+                "scan": [
+                  {
+                    "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid`",
+                    "numOutputRows": 550
+                  }
+                ],
+                "executor_cpu_seconds": 3.235791568
+              }
+            ],
+            "p50_ms": 10729.116,
+            "p95_ms": 10729.116
+          }
+        }
+      }
+    },
+    {
+      "mode": "HYBRID",
+      "phase": "cold",
+      "cache": "explicit",
+      "application_id": "application_1796871957075_0006",
+      "queries": {
+        "common_scoped": {
+          "spark": {
+            "samples": [
+              {
+                "job_group": "cold/common_scoped/spark/0",
+                "wall_ms": 14943.636,
+                "rows": [
+                  [
+                    1309511,
+                    36011560251569,
+                    13,
+                    54999979
+                  ]
+                ],
+                "per_jvm": {
+                  "1": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5717738224
+                  },
+                  "3": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5717803346
+                  },
+                  "4": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5832149882
+                  },
+                  "2": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 5603405289
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 22871096741,
+                "scan": [
+                  {
+                    "node": "Scan parquet ",
+                    "numFiles": 400,
+                    "filesSize": 23011251916,
+                    "numOutputRows": 55000000
+                  }
+                ],
+                "executor_cpu_seconds": 73.950951624
+              }
+            ],
+            "p50_ms": 14943.636,
+            "p95_ms": 14943.636
+          },
+          "index": {
+            "samples": [
+              {
+                "job_group": "cold/common_scoped/index/0",
+                "wall_ms": 9840.08,
+                "rows": [
+                  [
+                    1309511,
+                    36011560251569,
+                    13,
+                    54999979
+                  ]
+                ],
+                "per_jvm": {
+                  "4": {
+                    "native_s3_bytes": 71797583,
+                    "s3a_bytes": 0
+                  },
+                  "1": {
+                    "native_s3_bytes": 47419013,
+                    "s3a_bytes": 0
+                  },
+                  "2": {
+                    "native_s3_bytes": 73125542,
+                    "s3a_bytes": 0
+                  },
+                  "3": {
+                    "native_s3_bytes": 71137837,
+                    "s3a_bytes": 0
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 263479975,
+                "scan": [
+                  {
+                    "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid`",
+                    "numOutputRows": 1309511
+                  }
+                ],
+                "executor_cpu_seconds": 5.717930884
+              }
+            ],
+            "p50_ms": 9840.08,
+            "p95_ms": 9840.08
+          }
+        }
+      }
+    },
+    {
+      "mode": "HYBRID",
+      "phase": "cold",
+      "cache": "explicit",
+      "application_id": "application_1796871957075_0007",
+      "queries": {
+        "row": {
+          "spark": {
+            "samples": [
+              {
+                "job_group": "cold/row/spark/0",
+                "wall_ms": 7076.84,
+                "rows": [
+                  [
+                    265,
+                    "2026-01-14 00:04:25",
+                    "card",
+                    "payments",
+                    265,
+                    265,
+                    "ok",
+                    "NONE",
+                    "request complete event=265 merchant=265 synthetic gateway diagnostic segments Cof383MtUsreNftOaTFYzSOaixRYhf3PC3k2E1a4CE8z Dmt0jDfjSfjRDi973H0xQvWQGEOpzdR58iYMPPH7R2oz l1JdZkons9ZNY7nwQ3UcfjZF83dr20MgSooOTkzZE7gz Qfft4BrAoDGiirVVBdPjxFA7pbOCuHckUzPeUxOmdqwz W7uRp7A974VK6G9ogpODqdF602fZ6PK4mjcXP8owt3sz fgqDcmd5prbUEXTd4wfuPtEt1zD63IjbRhWTAJICvyIz KDWAEZtyPZgsbKeXwkkT0IY4QOZlLzHoKdTkPZygZ50z 6eYOPZDQrh5zVkHUGDQUPX24JbBL6npnB4yy6aaiiHgz kCcNBepLR5Rqjso4gnA50CNbjdzoi4jvskNLObRIhA4z 4HxZU6Dp3yPfLzFjbKWyErbWhHQXVTjKtzDEnxCD4qMz 3Kc4mj0swXRpewL9oN2I4Gh8XsfapEbGvEJSi21ckfUz FjPhlkcgem7bxuHnxkiFTJEXvEozVgxhf0WlTORDonQz",
+                    "{\"gateway\":\"gateway-v3\",\"timeout_ms\":200}",
+                    130
+                  ]
+                ],
+                "per_jvm": {
+                  "1": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 1556809646
+                  },
+                  "3": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 1555617065
+                  },
+                  "2": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 1383248675
+                  },
+                  "4": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 1325858442
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 5821533828,
+                "scan": [
+                  {
+                    "node": "Scan parquet ",
+                    "numFiles": 400,
+                    "filesSize": 23011251916,
+                    "numOutputRows": 13887500
+                  }
+                ],
+                "executor_cpu_seconds": 20.362923603
+              }
+            ],
+            "p50_ms": 7076.84,
+            "p95_ms": 7076.84
+          },
+          "index": {
+            "samples": [
+              {
+                "job_group": "cold/row/index/0",
+                "wall_ms": 3335.496,
+                "rows": [
+                  [
+                    265,
+                    "2026-01-14 00:04:25",
+                    "card",
+                    "payments",
+                    265,
+                    265,
+                    "ok",
+                    "NONE",
+                    "request complete event=265 merchant=265 synthetic gateway diagnostic segments Cof383MtUsreNftOaTFYzSOaixRYhf3PC3k2E1a4CE8z Dmt0jDfjSfjRDi973H0xQvWQGEOpzdR58iYMPPH7R2oz l1JdZkons9ZNY7nwQ3UcfjZF83dr20MgSooOTkzZE7gz Qfft4BrAoDGiirVVBdPjxFA7pbOCuHckUzPeUxOmdqwz W7uRp7A974VK6G9ogpODqdF602fZ6PK4mjcXP8owt3sz fgqDcmd5prbUEXTd4wfuPtEt1zD63IjbRhWTAJICvyIz KDWAEZtyPZgsbKeXwkkT0IY4QOZlLzHoKdTkPZygZ50z 6eYOPZDQrh5zVkHUGDQUPX24JbBL6npnB4yy6aaiiHgz kCcNBepLR5Rqjso4gnA50CNbjdzoi4jvskNLObRIhA4z 4HxZU6Dp3yPfLzFjbKWyErbWhHQXVTjKtzDEnxCD4qMz 3Kc4mj0swXRpewL9oN2I4Gh8XsfapEbGvEJSi21ckfUz FjPhlkcgem7bxuHnxkiFTJEXvEozVgxhf0WlTORDonQz",
+                    "{\"gateway\":\"gateway-v3\",\"timeout_ms\":200}",
+                    130
+                  ]
+                ],
+                "per_jvm": {
+                  "2": {
+                    "native_s3_bytes": 394626,
+                    "s3a_bytes": 0
+                  },
+                  "3": {
+                    "native_s3_bytes": 395047,
+                    "s3a_bytes": 0
+                  },
+                  "4": {
+                    "native_s3_bytes": 2588857,
+                    "s3a_bytes": 0
+                  },
+                  "1": {
+                    "native_s3_bytes": 259816,
+                    "s3a_bytes": 0
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 3638346,
+                "scan": [
+                  {
+                    "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid`",
+                    "numOutputRows": 1
+                  }
+                ],
+                "executor_cpu_seconds": 2.692304545
+              }
+            ],
+            "p50_ms": 3335.496,
+            "p95_ms": 3335.496
+          }
+        }
+      }
+    },
+    {
+      "mode": "HYBRID",
+      "phase": "cold",
+      "cache": "explicit",
+      "application_id": "application_1796871957075_0008",
+      "queries": {
+        "payment_id": {
+          "spark": {
+            "samples": [
+              {
+                "job_group": "cold/payment_id/spark/0",
+                "wall_ms": 3466.039,
+                "rows": [
+                  [
+                    1,
+                    265,
+                    265,
+                    265
+                  ]
+                ],
+                "per_jvm": {
+                  "4": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 9540371
+                  },
+                  "1": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 17310264
+                  },
+                  "3": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 11686871
+                  },
+                  "2": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 11022404
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 49559910,
+                "scan": [
+                  {
+                    "node": "Scan parquet ",
+                    "numFiles": 400,
+                    "filesSize": 23011251916,
+                    "numOutputRows": 13887500
+                  }
+                ],
+                "executor_cpu_seconds": 3.165339065
+              }
+            ],
+            "p50_ms": 3466.039,
+            "p95_ms": 3466.039
+          },
+          "index": {
+            "samples": [
+              {
+                "job_group": "cold/payment_id/index/0",
+                "wall_ms": 21787.278,
+                "rows": [
+                  [
+                    1,
+                    265,
+                    265,
+                    265
+                  ]
+                ],
+                "per_jvm": {
+                  "1": {
+                    "native_s3_bytes": 324231518,
+                    "s3a_bytes": 0
+                  },
+                  "4": {
+                    "native_s3_bytes": 214153355,
+                    "s3a_bytes": 0
+                  },
+                  "3": {
+                    "native_s3_bytes": 321256783,
+                    "s3a_bytes": 0
+                  },
+                  "2": {
+                    "native_s3_bytes": 330183706,
+                    "s3a_bytes": 0
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 1189825362,
+                "scan": [
+                  {
+                    "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid`",
+                    "numOutputRows": 1
+                  }
+                ],
+                "executor_cpu_seconds": 178.708985242
+              }
+            ],
+            "p50_ms": 21787.278,
+            "p95_ms": 21787.278
+          }
+        }
+      }
+    },
+    {
+      "mode": "HYBRID",
+      "phase": "cold",
+      "cache": "explicit",
+      "application_id": "application_1796871957075_0009",
+      "queries": {
+        "sum": {
+          "spark": {
+            "samples": [
+              {
+                "job_group": "cold/sum/spark/0",
+                "wall_ms": 3320.469,
+                "rows": [
+                  [
+                    265
+                  ]
+                ],
+                "per_jvm": {
+                  "4": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 8425934
+                  },
+                  "2": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 10396290
+                  },
+                  "3": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 13179051
+                  },
+                  "1": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 17558635
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 49559910,
+                "scan": [
+                  {
+                    "node": "Scan parquet ",
+                    "numFiles": 400,
+                    "filesSize": 23011251916,
+                    "numOutputRows": 13887500
+                  }
+                ],
+                "executor_cpu_seconds": 3.129521758
+              }
+            ],
+            "p50_ms": 3320.469,
+            "p95_ms": 3320.469
+          },
+          "index": {
+            "samples": [
+              {
+                "job_group": "cold/sum/index/0",
+                "wall_ms": 3473.245,
+                "rows": [
+                  [
+                    265
+                  ]
+                ],
+                "per_jvm": {
+                  "3": {
+                    "native_s3_bytes": 858845,
+                    "s3a_bytes": 0
+                  },
+                  "2": {
+                    "native_s3_bytes": 843602,
+                    "s3a_bytes": 0
+                  },
+                  "4": {
+                    "native_s3_bytes": 557270,
+                    "s3a_bytes": 0
+                  },
+                  "1": {
+                    "native_s3_bytes": 848449,
+                    "s3a_bytes": 0
+                  },
+                  "driver": {
+                    "native_s3_bytes": 0,
+                    "s3a_bytes": 0
+                  }
+                },
+                "s3_bytes_instrumented": 3108166,
+                "scan": [
+                  {
+                    "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/realistic-v1/55000000/companion-hybrid`",
+                    "numOutputRows": 11
+                  }
+                ],
+                "executor_cpu_seconds": 3.221800489
+              }
+            ],
+            "p50_ms": 3473.245,
+            "p95_ms": 3473.245
+          }
+        }
+      }
+    }
+  ]
+}
