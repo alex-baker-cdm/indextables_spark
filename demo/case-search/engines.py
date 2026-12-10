@@ -13,12 +13,17 @@ import duckdb
 
 PHRASES = ("processor timeout", "retry queue", "gateway upgrade")
 DEFAULT_SOURCE = "s3://devin-capone-support-search-438468714515/payment-events/v1"
+DEFAULT_FASTFIELDS = "disabled"
 PARITY_SCOPE = 'phrase "processor timeout", product card, ts in [2026-01-14, 2026-01-15), no LIMIT'
 SUMMARY_COLUMNS = "event_day, product, service, attempted, failed, failure_rate, p95_latency_ms"
 EXTENSION = "io.indextables.extensions.IndexTablesSparkExtensions"
 PROVIDER = "io.indextables.spark.core.IndexTables4SparkTableProvider"
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "support-search"))
 from sources import snowflake_connect
+
+
+def release_fastfields(release):
+    return release.get("fastfields", "hybrid")
 
 
 def parity_scope(source):
@@ -319,11 +324,11 @@ class SparkEngine:
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("ERROR")
 
-    def path(self, mode, fastfields="disabled", source=None):
+    def path(self, mode, fastfields=DEFAULT_FASTFIELDS, source=None):
         suffix = {"hybrid": "", "parquet_only": "-parquet-only", "disabled": "-disabled"}[fastfields]
         return f"{source or self.uri}/companion-{mode}{suffix}"
 
-    def build(self, mode, fastfields="disabled", target_input_size="2G", source=None):
+    def build(self, mode, fastfields=DEFAULT_FASTFIELDS, target_input_size="2G", source=None):
         if mode not in {"string", "text"}:
             raise ValueError("Invalid description indexing mode.")
         source = source or self.uri
@@ -354,7 +359,7 @@ class SparkEngine:
             next(Path(work).glob("rollup/*.parquet")).replace(output)
 
     def query(self, mode, phrase, prewarm=False, details=False, day=None, product=None,
-              fastfields="disabled", push_scope=True, source=None):
+              fastfields=DEFAULT_FASTFIELDS, push_scope=True, source=None):
         target = self.path(mode, fastfields, source)
         if prewarm and target not in self.prewarmed:
             self.spark.sql(f"PREWARM INDEXTABLES CACHE '{target}'").collect()
@@ -383,7 +388,7 @@ class SparkEngine:
     def payment_counts(self, mode, fastfields, release):
         sources = [self.path(mode, fastfields)]
         if release:
-            sources.append(self.path("text", source=release["source"]))
+            sources.append(self.path("text", release_fastfields(release), release["source"]))
         output = {}
         for source in sources:
             self.register_index(source)
@@ -417,7 +422,7 @@ class SparkEngine:
             f"""SELECT {columns} FROM events_index WHERE message indexquery '"{phrase}"'{filters} ORDER BY event_id{suffix}"""
         )
 
-    def count_matches(self, mode, phrase, day=None, product=None, fastfields="disabled", source=None):
+    def count_matches(self, mode, phrase, day=None, product=None, fastfields=DEFAULT_FASTFIELDS, source=None):
         return self.search_frame(self.path(mode, fastfields, source), phrase, day=day, product=product).count()
 
     def close(self):

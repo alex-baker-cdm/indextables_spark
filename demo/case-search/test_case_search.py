@@ -5,7 +5,7 @@ import threading
 import unittest
 import urllib.request
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -77,6 +77,34 @@ class CaseSearchTest(unittest.TestCase):
 
     def test_p95_is_nearest_rank(self):
         self.assertEqual(p95(list(range(1, 101))), 95)
+
+    def test_active_release_uses_its_companion_for_counts_and_search(self):
+        source = "s3://example/staging/release"
+        day = "2026-01-15"
+        engine = SparkEngine.__new__(SparkEngine)
+        engine.uri = "s3://example/staging/baseline"
+        engine.spark = Mock()
+        engine.spark.sql.return_value.collect.return_value = [(day, "bank", 10, 2)]
+        engine.register_index = Mock()
+        service = Mock()
+        service.settings = {"index_mode": "text", "fastfields": "disabled", "prewarm": False}
+        service.index.return_value = engine
+        service.measure.side_effect = lambda route, query_type, fn: fn()
+        engine.query = Mock(return_value=[])
+        engine.count_matches = Mock(return_value=2)
+        for marker, mode, suffix in (({}, "hybrid", ""), ({"fastfields": "disabled"}, "disabled", "-disabled")):
+            release = {"source": source, "day": day, **marker}
+            engine.register_index.reset_mock()
+            self.assertEqual(engine.payment_counts("text", "disabled", release), [(day, "bank", 20, 4)])
+            self.assertEqual(engine.register_index.call_args_list, [
+                call(f"{engine.uri}/companion-text-disabled"), call(f"{source}/companion-text{suffix}")])
+            with patch("case_search.read_release", return_value=release):
+                Service.search_events(service, "bank route rejected", day, "bank")
+                self.assertEqual(Service.count_event_matches(service, "bank route rejected", day, "bank"), 4)
+            engine.query.assert_called_with("text", "bank route rejected", details=True, day=day,
+                                            product="bank", fastfields=mode, source=source)
+            engine.count_matches.assert_called_with("text", "bank route rejected", day, "bank",
+                                                    fastfields=mode, source=source)
 
     def test_only_spike_fires(self):
         rows = [(f"2026-01-0{i}", "card", "payments", 1000, 1, .001, 80) for i in range(1, 5)]

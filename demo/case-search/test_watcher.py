@@ -8,11 +8,36 @@ from unittest.mock import Mock, patch
 from agent_state import AgentState
 from delivery import Delivery
 from engines import DEFAULT_SOURCE
-from live_release import incident_identity, land
+from live_release import incident_identity, land, read_release
 from watcher import reconcile, tick
 
 
 class WatcherTest(unittest.TestCase):
+    def test_land_records_built_fastfields_and_preserves_legacy_release(self):
+        with TemporaryDirectory() as work:
+            workspace = Path(work)
+            source = "s3://example/staging/payment-events/v1"
+            day = "2026-01-15"
+            release_source = f"{source}-live-release-v1-{day}"
+            engine = Mock()
+            engine.build.return_value = [{"status": "success"}]
+            service = SimpleNamespace(workspace=workspace, args=SimpleNamespace(source=source),
+                                      index=lambda: engine, publish_rollup=Mock())
+            marker = workspace / "active-release.json"
+            for legacy in (True, False):
+                if legacy:
+                    marker.write_text(json.dumps({"day": day, "source": release_source, "run_id": "legacy"}))
+                else:
+                    marker.unlink()
+                mode = "hybrid" if legacy else "disabled"
+                with patch("live_release.credentials") as credentials:
+                    credentials.return_value.client.return_value.list_objects_v2.return_value = {"KeyCount": 1}
+                    land(service, day, reset=False)
+                engine.build.assert_called_with("text", fastfields=mode, source=release_source)
+                self.assertEqual(read_release(service)["fastfields"], mode)
+                if legacy:
+                    self.assertEqual(read_release(service)["run_id"], "legacy")
+
     def test_reset_hides_only_the_active_run_unless_kept(self):
         with TemporaryDirectory() as work:
             workspace = Path(work)

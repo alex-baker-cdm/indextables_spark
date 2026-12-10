@@ -2,7 +2,7 @@ import json
 from datetime import date
 from uuid import uuid4
 
-from engines import credentials, dataset
+from engines import DEFAULT_FASTFIELDS, credentials, dataset, release_fastfields
 
 
 LIVE_DAY = "2026-01-15"
@@ -64,11 +64,13 @@ def land(service, day, reset, keep=False):
                    IF(latency_ms = 350, 150, latency_ms) AS latency_ms
             FROM release
         """).coalesce(4).write.mode("overwrite").option("compression", "zstd").parquet(data)
-    builds = engine.build("text", source=source)
+    fastfields = release_fastfields(active) if active else DEFAULT_FASTFIELDS
+    builds = engine.build("text", fastfields=fastfields, source=source)
     if any(row["status"] not in {"success", "no_action"} for row in builds):
         raise RuntimeError(f"Release index did not complete: {[row['status'] for row in builds]}")
     service.publish_rollup(source)
     release = active or {"day": day, "rows": 168000, "source": source, "release": RELEASE,
                          "planted": True, "run_id": uuid4().hex}
+    release["fastfields"] = fastfields
     marker.write_text(json.dumps(release, indent=2) + "\n")
     return {**release, "index_build": builds}
