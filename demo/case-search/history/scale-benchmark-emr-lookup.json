@@ -1,0 +1,578 @@
+{
+  "source": "s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000",
+  "profiler_enabled": [
+    {
+      "status": "enabled",
+      "host_count": 1,
+      "message": "FFI profiler enabled on driver + 1 executor host(s) (counters auto-reset)"
+    }
+  ],
+  "queries": [
+    {
+      "target": "events_index",
+      "payment_id": 265,
+      "operator": "=",
+      "iteration": 0,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 117854.894,
+      "driver_plan_construction_ms": 2158.457,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[sum(agg_func_0#93L), sum(agg_func_1#94L), min(agg_func_2#95L), max(agg_func_3#96L)], output=[count(1)#85L, sum(event_id)#86L, min(event_id)#87L, max(event_id)#88L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=57]\n         +- *(1) HashAggregate(keys=[], functions=[partial_sum(agg_func_0#93L), partial_sum(agg_func_1#94L), partial_min(agg_func_2#95L), partial_max(agg_func_3#96L)], output=[sum#102L, sum#104L, min#106L, max#108L])\n            +- *(1) Project [count(*)#97L AS agg_func_0#93L, sum#98L AS agg_func_1#94L, min#99L AS agg_func_2#95L, max#100L AS agg_func_3#96L]\n               +- *(1) ColumnarToRow\n                  +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#97L, sum#98L, min#99L, max#100L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[sum(agg_func_0#93L), sum(agg_func_1#94L), min(agg_func_2#95L), max(agg_func_3#96L)], output=[count(1)#85L, sum(event_id)#86L, min(event_id)#87L, max(event_id)#88L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=36]\n      +- HashAggregate(keys=[], functions=[partial_sum(agg_func_0#93L), partial_sum(agg_func_1#94L), partial_min(agg_func_2#95L), partial_max(agg_func_3#96L)], output=[sum#102L, sum#104L, min#106L, max#108L])\n         +- Project [count(*)#97L AS agg_func_0#93L, sum#98L AS agg_func_1#94L, min#99L AS agg_func_2#95L, max#100L AS agg_func_3#96L]\n            +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#97L, sum#98L, min#99L, max#100L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n",
+      "scans": [
+        {
+          "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+          "metrics": {
+            "numOutputRows": 1
+          }
+        }
+      ],
+      "profile": [
+        {
+          "section": "agg_ensure_fast_fields",
+          "category": "aggregation",
+          "calls": 32,
+          "total_ms": 408561.500195,
+          "avg_us": 12767546.88109375,
+          "min_us": 24.19,
+          "max_us": 31268263.319
+        },
+        {
+          "section": "agg_hash_touchup",
+          "category": "aggregation",
+          "calls": 32,
+          "total_ms": 0.010908,
+          "avg_us": 0.340875,
+          "min_us": 0.208,
+          "max_us": 0.662
+        },
+        {
+          "section": "agg_leaf_search",
+          "category": "aggregation",
+          "calls": 32,
+          "total_ms": 3106.604688,
+          "avg_us": 97081.3965,
+          "min_us": 29284.1,
+          "max_us": 211048.504
+        },
+        {
+          "section": "agg_rewrite_hash",
+          "category": "aggregation",
+          "calls": 32,
+          "total_ms": 1.069493,
+          "avg_us": 33.42165625,
+          "min_us": 17.348,
+          "max_us": 49.951
+        },
+        {
+          "section": "pc_field_extraction",
+          "category": "pq_companion_transcode",
+          "calls": 32,
+          "total_ms": 0.486804,
+          "avg_us": 15.212625,
+          "min_us": 6.826,
+          "max_us": 43.574
+        },
+        {
+          "section": "pc_merge_columnars",
+          "category": "pq_companion_transcode",
+          "calls": 32,
+          "total_ms": 386268.373712,
+          "avg_us": 12070886.6785,
+          "min_us": 2454667.0,
+          "max_us": 22167823.313
+        },
+        {
+          "section": "pc_native_fast_read",
+          "category": "pq_companion_transcode",
+          "calls": 32,
+          "total_ms": 19279.025824,
+          "avg_us": 602469.557,
+          "min_us": 143477.0,
+          "max_us": 1794489.905
+        },
+        {
+          "section": "range_filter_elimination",
+          "category": "search",
+          "calls": 32,
+          "total_ms": 0.005505,
+          "avg_us": 0.17203125,
+          "min_us": 0.104,
+          "max_us": 0.359
+        },
+        {
+          "section": "txlog_arrow_export",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.600383,
+          "avg_us": 150.09575,
+          "min_us": 119.515,
+          "max_us": 228.135
+        },
+        {
+          "section": "txlog_data_skip",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.002947,
+          "avg_us": 0.73675,
+          "min_us": 0.112,
+          "max_us": 1.041
+        },
+        {
+          "section": "txlog_manifest_prune",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.003774,
+          "avg_us": 0.9435,
+          "min_us": 0.764,
+          "max_us": 1.185
+        },
+        {
+          "section": "txlog_manifest_read",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 530.737363,
+          "avg_us": 132684.34075,
+          "min_us": 16295.333,
+          "max_us": 481340.334
+        },
+        {
+          "section": "txlog_partition_filter",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.000453,
+          "avg_us": 0.11325,
+          "min_us": 0.076,
+          "max_us": 0.157
+        },
+        {
+          "section": "txlog_snapshot",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 106.662072,
+          "avg_us": 26665.518,
+          "min_us": 16697.742,
+          "max_us": 55828.738
+        }
+      ],
+      "caches": []
+    },
+    {
+      "target": "events_index",
+      "payment_id": 265,
+      "operator": "=",
+      "iteration": 1,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 88136.18,
+      "driver_plan_construction_ms": 323.184,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[sum(agg_func_0#159L), sum(agg_func_1#160L), min(agg_func_2#161L), max(agg_func_3#162L)], output=[count(1)#151L, sum(event_id)#152L, min(event_id)#153L, max(event_id)#154L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=129]\n         +- *(1) HashAggregate(keys=[], functions=[partial_sum(agg_func_0#159L), partial_sum(agg_func_1#160L), partial_min(agg_func_2#161L), partial_max(agg_func_3#162L)], output=[sum#168L, sum#170L, min#172L, max#174L])\n            +- *(1) Project [count(*)#163L AS agg_func_0#159L, sum#164L AS agg_func_1#160L, min#165L AS agg_func_2#161L, max#166L AS agg_func_3#162L]\n               +- *(1) ColumnarToRow\n                  +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#163L, sum#164L, min#165L, max#166L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[sum(agg_func_0#159L), sum(agg_func_1#160L), min(agg_func_2#161L), max(agg_func_3#162L)], output=[count(1)#151L, sum(event_id)#152L, min(event_id)#153L, max(event_id)#154L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=108]\n      +- HashAggregate(keys=[], functions=[partial_sum(agg_func_0#159L), partial_sum(agg_func_1#160L), partial_min(agg_func_2#161L), partial_max(agg_func_3#162L)], output=[sum#168L, sum#170L, min#172L, max#174L])\n         +- Project [count(*)#163L AS agg_func_0#159L, sum#164L AS agg_func_1#160L, min#165L AS agg_func_2#161L, max#166L AS agg_func_3#162L]\n            +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#163L, sum#164L, min#165L, max#166L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n",
+      "scans": [
+        {
+          "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+          "metrics": {
+            "numOutputRows": 1
+          }
+        }
+      ],
+      "profile": [
+        {
+          "section": "txlog_arrow_export",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.556936,
+          "avg_us": 139.234,
+          "min_us": 120.232,
+          "max_us": 153.951
+        },
+        {
+          "section": "txlog_data_skip",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.003122,
+          "avg_us": 0.7805,
+          "min_us": 0.069,
+          "max_us": 1.176
+        },
+        {
+          "section": "txlog_manifest_prune",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.002897,
+          "avg_us": 0.72425,
+          "min_us": 0.631,
+          "max_us": 0.766
+        },
+        {
+          "section": "txlog_manifest_read",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 65.997505,
+          "avg_us": 16499.37625,
+          "min_us": 16350.489,
+          "max_us": 16592.735
+        },
+        {
+          "section": "txlog_partition_filter",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.00031,
+          "avg_us": 0.0775,
+          "min_us": 0.076,
+          "max_us": 0.08
+        },
+        {
+          "section": "txlog_snapshot",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 66.671538,
+          "avg_us": 16667.8845,
+          "min_us": 16038.893,
+          "max_us": 17362.762
+        }
+      ],
+      "caches": []
+    },
+    {
+      "target": "events_index",
+      "payment_id": 265,
+      "operator": "=",
+      "iteration": 2,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 93007.943,
+      "driver_plan_construction_ms": 282.993,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[sum(agg_func_0#225L), sum(agg_func_1#226L), min(agg_func_2#227L), max(agg_func_3#228L)], output=[count(1)#217L, sum(event_id)#218L, min(event_id)#219L, max(event_id)#220L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=201]\n         +- *(1) HashAggregate(keys=[], functions=[partial_sum(agg_func_0#225L), partial_sum(agg_func_1#226L), partial_min(agg_func_2#227L), partial_max(agg_func_3#228L)], output=[sum#234L, sum#236L, min#238L, max#240L])\n            +- *(1) Project [count(*)#229L AS agg_func_0#225L, sum#230L AS agg_func_1#226L, min#231L AS agg_func_2#227L, max#232L AS agg_func_3#228L]\n               +- *(1) ColumnarToRow\n                  +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#229L, sum#230L, min#231L, max#232L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[sum(agg_func_0#225L), sum(agg_func_1#226L), min(agg_func_2#227L), max(agg_func_3#228L)], output=[count(1)#217L, sum(event_id)#218L, min(event_id)#219L, max(event_id)#220L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=180]\n      +- HashAggregate(keys=[], functions=[partial_sum(agg_func_0#225L), partial_sum(agg_func_1#226L), partial_min(agg_func_2#227L), partial_max(agg_func_3#228L)], output=[sum#234L, sum#236L, min#238L, max#240L])\n         +- Project [count(*)#229L AS agg_func_0#225L, sum#230L AS agg_func_1#226L, min#231L AS agg_func_2#227L, max#232L AS agg_func_3#228L]\n            +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#229L, sum#230L, min#231L, max#232L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n",
+      "scans": [
+        {
+          "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+          "metrics": {
+            "numOutputRows": 1
+          }
+        }
+      ],
+      "profile": [
+        {
+          "section": "txlog_arrow_export",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.563494,
+          "avg_us": 140.8735,
+          "min_us": 135.538,
+          "max_us": 146.058
+        },
+        {
+          "section": "txlog_data_skip",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.002696,
+          "avg_us": 0.674,
+          "min_us": 0.043,
+          "max_us": 0.962
+        },
+        {
+          "section": "txlog_manifest_prune",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.003064,
+          "avg_us": 0.766,
+          "min_us": 0.735,
+          "max_us": 0.831
+        },
+        {
+          "section": "txlog_manifest_read",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 66.068251,
+          "avg_us": 16517.06275,
+          "min_us": 16415.364,
+          "max_us": 16635.847
+        },
+        {
+          "section": "txlog_partition_filter",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.000388,
+          "avg_us": 0.097,
+          "min_us": 0.077,
+          "max_us": 0.138
+        },
+        {
+          "section": "txlog_snapshot",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 66.727582,
+          "avg_us": 16681.8955,
+          "min_us": 15997.488,
+          "max_us": 17975.694
+        }
+      ],
+      "caches": []
+    },
+    {
+      "target": "events_index",
+      "payment_id": 265,
+      "operator": "<=>",
+      "iteration": 0,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 93052.073,
+      "driver_plan_construction_ms": 697.884,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[sum(agg_func_0#291L), sum(agg_func_1#292L), min(agg_func_2#293L), max(agg_func_3#294L)], output=[count(1)#283L, sum(event_id)#284L, min(event_id)#285L, max(event_id)#286L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=273]\n         +- *(1) HashAggregate(keys=[], functions=[partial_sum(agg_func_0#291L), partial_sum(agg_func_1#292L), partial_min(agg_func_2#293L), partial_max(agg_func_3#294L)], output=[sum#300L, sum#302L, min#304L, max#306L])\n            +- *(1) Project [count(*)#295L AS agg_func_0#291L, sum#296L AS agg_func_1#292L, min#297L AS agg_func_2#293L, max#298L AS agg_func_3#294L]\n               +- *(1) ColumnarToRow\n                  +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#295L, sum#296L, min#297L, max#298L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[sum(agg_func_0#291L), sum(agg_func_1#292L), min(agg_func_2#293L), max(agg_func_3#294L)], output=[count(1)#283L, sum(event_id)#284L, min(event_id)#285L, max(event_id)#286L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=252]\n      +- HashAggregate(keys=[], functions=[partial_sum(agg_func_0#291L), partial_sum(agg_func_1#292L), partial_min(agg_func_2#293L), partial_max(agg_func_3#294L)], output=[sum#300L, sum#302L, min#304L, max#306L])\n         +- Project [count(*)#295L AS agg_func_0#291L, sum#296L AS agg_func_1#292L, min#297L AS agg_func_2#293L, max#298L AS agg_func_3#294L]\n            +- BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`[count(*)#295L, sum#296L, min#297L, max#298L] IndexTables4SparkSimpleAggregateScan[aggregations=[COUNT(*), SUM(event_id), MIN(event_id), MAX(event_id)]] RuntimeFilters: []\n",
+      "scans": [
+        {
+          "node": "BatchScan indextables.`s3://devin-capone-support-search-438468714515/payment-events/emr-scale-task-5/200000000/companion-text`",
+          "metrics": {
+            "numOutputRows": 1
+          }
+        }
+      ],
+      "profile": [
+        {
+          "section": "txlog_arrow_export",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 1.049239,
+          "avg_us": 262.30975,
+          "min_us": 199.477,
+          "max_us": 420.338
+        },
+        {
+          "section": "txlog_data_skip",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.003884,
+          "avg_us": 0.971,
+          "min_us": 0.12,
+          "max_us": 1.318
+        },
+        {
+          "section": "txlog_manifest_prune",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.003859,
+          "avg_us": 0.96475,
+          "min_us": 0.859,
+          "max_us": 1.1
+        },
+        {
+          "section": "txlog_manifest_read",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 128.792172,
+          "avg_us": 32198.043,
+          "min_us": 27579.211,
+          "max_us": 34464.357
+        },
+        {
+          "section": "txlog_partition_filter",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 0.000644,
+          "avg_us": 0.161,
+          "min_us": 0.138,
+          "max_us": 0.183
+        },
+        {
+          "section": "txlog_snapshot",
+          "category": "search",
+          "calls": 4,
+          "total_ms": 129.343527,
+          "avg_us": 32335.88175,
+          "min_us": 29439.914,
+          "max_us": 34507.037
+        }
+      ],
+      "caches": []
+    },
+    {
+      "target": "raw_events",
+      "payment_id": 265,
+      "operator": "=",
+      "iteration": 0,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 4512.426,
+      "driver_plan_construction_ms": 71.062,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#338L, sum(event_id)#339L, min(event_id)#340L, max(event_id)#341L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=338]\n         +- *(1) HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#347L, sum#349L, min#351L, max#353L])\n            +- *(1) Project [event_id#0L]\n               +- *(1) Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 265))\n                  +- *(1) ColumnarToRow\n                     +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 265)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,265)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#338L, sum(event_id)#339L, min(event_id)#340L, max(event_id)#341L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=314]\n      +- HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#347L, sum#349L, min#351L, max#353L])\n         +- Project [event_id#0L]\n            +- Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 265))\n               +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 265)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,265)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n",
+      "scans": [
+        {
+          "node": "Scan parquet ",
+          "metrics": {
+            "numCachedOutputRows": 0,
+            "numFiles": 200,
+            "scanTime": 47514,
+            "metadataTime": 6,
+            "filesSize": 3244265351,
+            "filesMaxSplitSize": 134217728,
+            "numOutputRows": 97000000
+          }
+        }
+      ]
+    },
+    {
+      "target": "raw_events",
+      "payment_id": 265,
+      "operator": "=",
+      "iteration": 1,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 1760.426,
+      "driver_plan_construction_ms": 27.714,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#375L, sum(event_id)#376L, min(event_id)#377L, max(event_id)#378L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=393]\n         +- *(1) HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#384L, sum#386L, min#388L, max#390L])\n            +- *(1) Project [event_id#0L]\n               +- *(1) Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 265))\n                  +- *(1) ColumnarToRow\n                     +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 265)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,265)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#375L, sum(event_id)#376L, min(event_id)#377L, max(event_id)#378L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=369]\n      +- HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#384L, sum#386L, min#388L, max#390L])\n         +- Project [event_id#0L]\n            +- Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 265))\n               +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 265)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,265)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n",
+      "scans": [
+        {
+          "node": "Scan parquet ",
+          "metrics": {
+            "numCachedOutputRows": 0,
+            "numFiles": 200,
+            "scanTime": 16530,
+            "metadataTime": 0,
+            "filesSize": 3244265351,
+            "filesMaxSplitSize": 134217728,
+            "numOutputRows": 97000000
+          }
+        }
+      ]
+    },
+    {
+      "target": "raw_events",
+      "payment_id": 265,
+      "operator": "=",
+      "iteration": 2,
+      "signature": [
+        1,
+        265,
+        265,
+        265
+      ],
+      "wall_ms": 1498.24,
+      "driver_plan_construction_ms": 32.9,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#412L, sum(event_id)#413L, min(event_id)#414L, max(event_id)#415L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=448]\n         +- *(1) HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#421L, sum#423L, min#425L, max#427L])\n            +- *(1) Project [event_id#0L]\n               +- *(1) Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 265))\n                  +- *(1) ColumnarToRow\n                     +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 265)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,265)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#412L, sum(event_id)#413L, min(event_id)#414L, max(event_id)#415L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=424]\n      +- HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#421L, sum#423L, min#425L, max#427L])\n         +- Project [event_id#0L]\n            +- Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 265))\n               +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 265)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,265)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n",
+      "scans": [
+        {
+          "node": "Scan parquet ",
+          "metrics": {
+            "numCachedOutputRows": 0,
+            "numFiles": 200,
+            "scanTime": 15331,
+            "metadataTime": 0,
+            "filesSize": 3244265351,
+            "filesMaxSplitSize": 134217728,
+            "numOutputRows": 97000000
+          }
+        }
+      ]
+    },
+    {
+      "target": "raw_events",
+      "payment_id": 100000000,
+      "operator": "=",
+      "iteration": 0,
+      "signature": [
+        1,
+        100000000,
+        100000000,
+        100000000
+      ],
+      "wall_ms": 2382.021,
+      "driver_plan_construction_ms": 36.849,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#449L, sum(event_id)#450L, min(event_id)#451L, max(event_id)#452L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=503]\n         +- *(1) HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#458L, sum#460L, min#462L, max#464L])\n            +- *(1) Project [event_id#0L]\n               +- *(1) Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 100000000))\n                  +- *(1) ColumnarToRow\n                     +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 100000000)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,100000000)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#449L, sum(event_id)#450L, min(event_id)#451L, max(event_id)#452L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=479]\n      +- HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#458L, sum#460L, min#462L, max#464L])\n         +- Project [event_id#0L]\n            +- Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 100000000))\n               +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 100000000)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,100000000)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n",
+      "scans": [
+        {
+          "node": "Scan parquet ",
+          "metrics": {
+            "numCachedOutputRows": 0,
+            "numFiles": 200,
+            "scanTime": 22324,
+            "metadataTime": 0,
+            "filesSize": 3244265351,
+            "filesMaxSplitSize": 134217728,
+            "numOutputRows": 200000000
+          }
+        }
+      ]
+    },
+    {
+      "target": "raw_events",
+      "payment_id": 100000000,
+      "operator": "=",
+      "iteration": 1,
+      "signature": [
+        1,
+        100000000,
+        100000000,
+        100000000
+      ],
+      "wall_ms": 2307.975,
+      "driver_plan_construction_ms": 34.306,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#486L, sum(event_id)#487L, min(event_id)#488L, max(event_id)#489L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=558]\n         +- *(1) HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#495L, sum#497L, min#499L, max#501L])\n            +- *(1) Project [event_id#0L]\n               +- *(1) Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 100000000))\n                  +- *(1) ColumnarToRow\n                     +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 100000000)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,100000000)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#486L, sum(event_id)#487L, min(event_id)#488L, max(event_id)#489L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=534]\n      +- HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#495L, sum#497L, min#499L, max#501L])\n         +- Project [event_id#0L]\n            +- Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 100000000))\n               +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 100000000)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,100000000)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n",
+      "scans": [
+        {
+          "node": "Scan parquet ",
+          "metrics": {
+            "numCachedOutputRows": 0,
+            "numFiles": 200,
+            "scanTime": 24390,
+            "metadataTime": 0,
+            "filesSize": 3244265351,
+            "filesMaxSplitSize": 134217728,
+            "numOutputRows": 200000000
+          }
+        }
+      ]
+    },
+    {
+      "target": "raw_events",
+      "payment_id": 100000000,
+      "operator": "=",
+      "iteration": 2,
+      "signature": [
+        1,
+        100000000,
+        100000000,
+        100000000
+      ],
+      "wall_ms": 2213.386,
+      "driver_plan_construction_ms": 64.778,
+      "plan": "AdaptiveSparkPlan isFinalPlan=true\n+- == Final Plan ==\n   *(2) HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#523L, sum(event_id)#524L, min(event_id)#525L, max(event_id)#526L])\n   +- ShuffleQueryStage 0\n      +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=613]\n         +- *(1) HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#532L, sum#534L, min#536L, max#538L])\n            +- *(1) Project [event_id#0L]\n               +- *(1) Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 100000000))\n                  +- *(1) ColumnarToRow\n                     +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 100000000)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,100000000)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n+- == Initial Plan ==\n   HashAggregate(keys=[], functions=[count(1), sum(event_id#0L), min(event_id#0L), max(event_id#0L)], output=[count(1)#523L, sum(event_id)#524L, min(event_id)#525L, max(event_id)#526L])\n   +- Exchange SinglePartition, ENSURE_REQUIREMENTS, [plan_id=589]\n      +- HashAggregate(keys=[], functions=[partial_count(1), partial_sum(event_id#0L), partial_min(event_id#0L), partial_max(event_id#0L)], output=[count#532L, sum#534L, min#536L, max#538L])\n         +- Project [event_id#0L]\n            +- Filter (isnotnull(payment_id#5L) AND (payment_id#5L = 100000000))\n               +- FileScan parquet [event_id#0L,payment_id#5L] Batched: true, DataFilters: [isnotnull(payment_id#5L), (payment_id#5L = 100000000)], Format: Parquet, Location: InMemoryFileIndex(1 paths)[s3a://devin-capone-support-search-438468714515/payment-events/emr-scal..., PartitionFilters: [], PushedFilters: [IsNotNull(payment_id), EqualTo(payment_id,100000000)], ReadSchema: struct<event_id:bigint,payment_id:bigint>\n",
+      "scans": [
+        {
+          "node": "Scan parquet ",
+          "metrics": {
+            "numCachedOutputRows": 0,
+            "numFiles": 200,
+            "scanTime": 22570,
+            "metadataTime": 0,
+            "filesSize": 3244265351,
+            "filesMaxSplitSize": 134217728,
+            "numOutputRows": 200000000
+          }
+        }
+      ]
+    }
+  ]
+}
