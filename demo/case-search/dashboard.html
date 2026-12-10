@@ -81,9 +81,9 @@ function render(data) {
     if (w?.planted_release?.day === row.cells[0].textContent && row.cells[1].textContent === 'bank') row.className = 'warning';
   }
   if (w?.planted_release) add(el('summary'), 'p', 'Planted incident: bank routing release · ' + w.planted_release.day, 'warning');
-  if (w?.parity?.length) add(el('parity'), 'p', 'Probe: ' + w.parity[0].query);
   table('parity', ['Index route', 'Matching event IDs: IndexTables / raw Parquet', 'Status'], (w?.parity ?? [])
     .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
+  if (w?.parity?.length) el('parity').prepend(add(el('parity'), 'p', 'Probe: ' + w.parity[0].query));
   if (w) {
     add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
       w.reconciliation.length ? w.reconciliation.length + ' count mismatches' : 'Payments reconcile by day and product',
