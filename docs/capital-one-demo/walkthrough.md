@@ -7,11 +7,11 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 2. **Explain the setup** — [Open the diagram](https://github.com/alex-baker-cdm/indextables_spark/blob/devin/task-7-c1-demo-walkthrough/docs/capital-one-demo/architecture.png).\
    “Raw events stay in S3; Spark builds the search index and sends only daily summaries to Snowflake.”
 3. **Catch the real bug** — [Open the Snowflake-backed dashboard](https://capone-payment-events-ops--vssay198.preview.devinapps.com) (Devin sign-in). Show **Search parity and reconciliation**, then **Platform events and Devin decisions**.\
-   “The same search found nothing through the index in one mode and 480 matches in the raw files. The payment incident is planted; the IndexTables bug is real. This is event-driven: the watch loop posts the mismatch and C1 demo prep acts on it.”
+   “The same search found nothing through the index in one mode and 480 matches in the raw files. The payment incident is planted; the IndexTables bug is real. The watch loop posts the mismatch and C1 demo prep acts on it.”
 4. **Catch the optimization** — [Open PR #5](https://github.com/alex-baker-cdm/indextables_spark/pull/5).\
    “The typical search took about one-fifth as long. Spark reused the IndexTables plan, not the results, and returned the same matches.”
 5. **Return to the live incident** — `python case_search.py --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank`.\
-   “The alert flagged 868 of 28,000 bank payments, and the raw events point to the synthetic routing release. C1 demo prep receives the event and decides; any Devins it starts appear in the dashboard timeline. In the Jan 14 rehearsal, three Devins worked in parallel, each checking a different lead.”
+   “The alert flagged 868 of 28,000 bank payments. This is event-driven: when that alert arrives, C1 demo prep starts three Devins in parallel to check one real lead and two decoys. The timeline links to all three investigations and shows each verdict as it lands.”
 
 “Think of the watch loop’s measured event as a VulnHunter finding. The Bot decides what to investigate, sends Devins down separate leads, and uses a failing test to reproduce the bug before fixing it: that’s triage and validation. The pull request puts the proposed fix and evidence in front of a human reviewer; we’d like to partner on red teaming and Devin Security, starting with one approved repo and keeping merge decisions with your team.”
 
