@@ -802,7 +802,7 @@ class IndexTables4SparkSimpleAggregateReader(
               val fieldName = getFieldName(sum.column)
               val aggName   = s"sum_agg_$index"
               logger.info(s"SIMPLE AGGREGATE EXECUTION: Adding SUM aggregation for field '$fieldName' as '$aggName'")
-              aggregations.put(aggName, new io.indextables.tantivy4java.aggregation.SumAggregation(fieldName))
+              aggregations.put(aggName, new io.indextables.tantivy4java.aggregation.StatsAggregation(aggName, fieldName))
               aggNames += aggName
 
             case avg: Avg =>
@@ -885,39 +885,19 @@ class IndexTables4SparkSimpleAggregateReader(
             case sum: Sum =>
               val fieldName = getFieldName(sum.column)
               val fieldType = getFieldType(fieldName)
-              if (result.hasAggregations()) {
-                val sumResult =
-                  result.getAggregation(aggName).asInstanceOf[io.indextables.tantivy4java.aggregation.SumResult]
-                val sumValue: Any = if (sumResult != null) {
-                  // tantivy4java returns double - convert based on OUTPUT type (which widens integers to Long)
+              val stats =
+                if (result.hasAggregations())
+                  result.getAggregation(aggName).asInstanceOf[io.indextables.tantivy4java.aggregation.StatsResult]
+                else null
+              val sumValue: Any =
+                if (stats == null || stats.getCount() == 0L) null
+                else
                   fieldType match {
-                    case IntegerType | LongType =>
-                      // SUM widens to LongType in schema, always return Long
-                      val longVal: Long = Math.round(sumResult.getSum)
-                      java.lang.Long.valueOf(longVal)
-                    case FloatType | DoubleType => sumResult.getSum
-                    case _ =>
-                      logger.debug(s"AGGREGATION TYPE: Unexpected field type for SUM on '$fieldName': $fieldType, returning as Double")
-                      sumResult.getSum
+                    case IntegerType | LongType => java.lang.Long.valueOf(Math.round(stats.getSum))
+                    case _                      => stats.getSum
                   }
-                } else {
-                  // SUM widens integer types to Long in schema, so always return Long
-                  fieldType match {
-                    case IntegerType | LongType => java.lang.Long.valueOf(0L)
-                    case FloatType | DoubleType => 0.0
-                    case _                      => java.lang.Long.valueOf(0L)
-                  }
-                }
-                logger.debug(s"SIMPLE AGGREGATE EXECUTION: SUM result for '$aggName': $sumValue")
-                aggregationResults += sumValue
-              } else {
-                logger.debug(s"SIMPLE AGGREGATE EXECUTION: No SUM aggregation result for '$aggName'")
-                aggregationResults += (fieldType match {
-                  case IntegerType | LongType => java.lang.Long.valueOf(0L)
-                  case FloatType | DoubleType => 0.0
-                  case _                      => 0L
-                })
-              }
+              logger.debug(s"SIMPLE AGGREGATE EXECUTION: SUM result for '$aggName': $sumValue")
+              aggregationResults += sumValue
 
             case avg: Avg =>
               // AVG should be automatically transformed by Spark into SUM + COUNT when supportCompletePushDown=false

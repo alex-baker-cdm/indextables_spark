@@ -31,18 +31,44 @@ import io.indextables.spark.filters.MixedBooleanFilter
 import io.indextables.spark.search.SplitSearchEngine
 import io.indextables.spark.storage.GlobalSplitCacheManager
 import io.indextables.spark.transaction.EnhancedTransactionLogCache
-import io.indextables.tantivy4java.split.{SplitMatchAllQuery, SplitQuery}
+import io.indextables.tantivy4java.aggregation.CountAggregation
+import io.indextables.tantivy4java.split.{SplitAggregation, SplitMatchAllQuery, SplitQuery}
 import org.slf4j.LoggerFactory
 
 private object SimpleAggregateColumnarReader {
+  def withSumCounts(
+    aggregation: Aggregation,
+    nativeAggregations: Array[(String, SplitAggregation)]
+  ): (Array[(String, SplitAggregation)], Seq[(Int, Int)]) = {
+    val expressions = aggregation.aggregateExpressions
+    val countByField = expressions.indices.collect {
+      case i if expressions(i).isInstanceOf[Count] => nativeAggregations(i)._2.getFieldName -> i
+    }.toMap
+    val extras = ArrayBuffer.empty[(String, SplitAggregation)]
+    val sumCounts = expressions.indices.collect {
+      case i if expressions(i).isInstanceOf[Sum] =>
+        val field = nativeAggregations(i)._2.getFieldName
+        val countIndex = countByField.getOrElse(
+          field, {
+            val index = nativeAggregations.length + extras.length
+            val name  = s"sum_count_agg_$i"
+            extras += ((name, new CountAggregation(name, field)))
+            index
+          }
+        )
+        (i, countIndex)
+    }
+    (nativeAggregations ++ extras, sumCounts)
+  }
+
+  def nullSumIndexes(ffiBatches: Array[ColumnarBatch], sumCounts: Seq[(Int, Int)]): Set[Int] =
+    sumCounts.collect { case (sumIndex, countIndex) if !hasPositiveCount(ffiBatches(countIndex)) => sumIndex }.toSet
+
+  private def hasPositiveCount(batch: ColumnarBatch): Boolean =
+    batch.numRows() > 0 && !batch.column(0).isNullAt(0) && batch.column(0).getLong(0) > 0L
+
   def hasNoMatches(aggregation: Aggregation, ffiBatches: Array[ColumnarBatch])(hasMatches: => Boolean): Boolean =
-    SimpleAggregateEmptyResult.hasNoMatches(
-      aggregation,
-      i => {
-        val batch = ffiBatches(i)
-        batch.numRows() > 0 && !batch.column(0).isNullAt(0) && batch.column(0).getLong(0) > 0L
-      }
-    )(hasMatches)
+    SimpleAggregateEmptyResult.hasNoMatches(aggregation, i => hasPositiveCount(ffiBatches(i)))(hasMatches)
 }
 
 /**
@@ -126,7 +152,8 @@ class SimpleAggregateColumnarReader(
 
       // Build aggregations and execute via single-pass multi-agg FFI
       // Uses multiSplitMultiAggregateArrowFfi with single searcher — searches once, exports all aggs
-      val aggregations = buildAggregations()
+      val (aggregations, sumCounts) =
+        SimpleAggregateColumnarReader.withSumCounts(partition.aggregation, buildAggregations())
       val cacheManager = GlobalSplitCacheManager.getInstance(cacheConfig)
       val searchers    = new java.util.ArrayList[io.indextables.tantivy4java.split.SplitSearcher]()
       searchers.add(searcher)
@@ -146,7 +173,8 @@ class SimpleAggregateColumnarReader(
         // Assemble combined batch matching readSchema
         val readSchema = createSimpleAggregateReadSchema()
         val arrowTypes = deriveArrowTypes()
-        batch = helper.combineSingleRowBatches(ffiBatches, readSchema, arrowTypes)
+        val nullSums   = SimpleAggregateColumnarReader.nullSumIndexes(ffiBatches, sumCounts)
+        batch = helper.combineSingleRowBatches(ffiBatches.take(readSchema.length), readSchema, arrowTypes, nullSums)
         logger.debug(
           s"SimpleAggregateColumnarReader: assembled batch with ${readSchema.fields.length} columns (single-pass)"
         )
@@ -418,8 +446,9 @@ class MultiSplitSimpleAggregateColumnarReader(
       val queryAstJson = splitQuery.toQueryAstJson()
 
       // Build aggregations and execute via native multi-split single-pass FFI (FR-C)
-      val aggregations = buildAggregations()
-      val ffiBatches   = helper.executeMultiSplitMultiAgg(cacheManager, searchers, queryAstJson, aggregations)
+      val (aggregations, sumCounts) =
+        SimpleAggregateColumnarReader.withSumCounts(partition.aggregation, buildAggregations())
+      val ffiBatches = helper.executeMultiSplitMultiAgg(cacheManager, searchers, queryAstJson, aggregations)
 
       try {
         val empty = SimpleAggregateColumnarReader.hasNoMatches(partition.aggregation, ffiBatches) {
@@ -436,7 +465,8 @@ class MultiSplitSimpleAggregateColumnarReader(
         // Assemble combined batch matching readSchema
         val readSchema = createSimpleAggregateReadSchema()
         val arrowTypes = deriveArrowTypes()
-        batch = helper.combineSingleRowBatches(ffiBatches, readSchema, arrowTypes)
+        val nullSums   = SimpleAggregateColumnarReader.nullSumIndexes(ffiBatches, sumCounts)
+        batch = helper.combineSingleRowBatches(ffiBatches.take(readSchema.length), readSchema, arrowTypes, nullSums)
         logger.debug(s"MultiSplitSimpleAggregateColumnarReader: assembled batch with ${readSchema.fields.length} columns from ${partition.splits.length} splits (single-pass)")
 
       } finally
