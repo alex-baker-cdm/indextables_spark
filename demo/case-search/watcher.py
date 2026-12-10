@@ -118,7 +118,7 @@ def tick(service, detect, p95, live_source):
                "planted_release": live_source, "index_build": service.args.index_build,
                "summaries": summary}
     if hasattr(service, "delivery") and service.delivery is not None:
-        service.delivery.update(active, evaluated)
+        service.delivery.update(active, evaluated, parity)
     journal = Path(__file__).with_name("history") / "rounds.jsonl"
     outcome["rounds"] = [{key: round_[key] for key in ("candidate", "kept", "reason")}
                          for round_ in map(json.loads, journal.read_text().splitlines())]

@@ -32,9 +32,9 @@ class Delivery:
         self.commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
                                               cwd=Path(__file__).parent).strip()
 
-    def payload(self, event, resolved=False):
+    def payload(self, event, resolved=False, measurements=None):
         event_type, title, thresholds = TYPES[event["kind"]]
-        measurements = json.loads(event["detail"])
+        measurements = dict(measurements) if measurements is not None else json.loads(event["detail"])
         evidence = []
         if event_type == "route_parity_mismatch":
             title = (f"{measurements['route']}: {measurements['index_rows']} vs "
@@ -42,6 +42,8 @@ class Delivery:
             scope = parity_scope(self.service.args.source)
             measurements["query"] = scope
             title += f" — {scope}"
+            if resolved and measurements.get("parity") is True:
+                title += "; identical ID sets"
             evidence.append({"label": "IndexTables timestamp-range fix", "url": f"{REPO}/pull/3"})
         if event_type == "summary_anomaly" and measurements.get("day") == "2026-01-14":
             evidence.append({"label": "January 14 investigation and replay", "url": f"{REPO}/pull/2"})
@@ -78,7 +80,7 @@ class Delivery:
         except OSError:
             return False
 
-    def update(self, events, evaluated):
+    def update(self, events, evaluated, parity=()):
         if not self.url and not self.dry_run:
             return
         filename = "delivery-dry-run.json" if self.dry_run else "delivery.json"
@@ -93,8 +95,20 @@ class Delivery:
                     active[ident] = {"event": event, "sent_at": now.isoformat()}
         for ident in active.keys() - current.keys():
             event = active[ident]["event"]
-            if event["kind"] in evaluated and self.send(self.payload(event, resolved=True)):
-                self.state.event("resolved", "info", "none", {"original": ident, "kind": event["kind"]},
+            if event["kind"] not in evaluated:
+                continue
+            measurements = None
+            if event["kind"] == "search_parity_mismatch":
+                route = json.loads(event["detail"])["route"]
+                measurements = next((row for row in parity if row["route"] == route and row["parity"]), None)
+                if measurements is None:
+                    continue
+            payload = self.payload(event, resolved=True, measurements=measurements)
+            if self.send(payload):
+                detail = {"original": ident, "kind": event["kind"]}
+                if measurements is not None:
+                    detail["measurements"] = payload["measurements"]
+                self.state.event("resolved", "info", "none", detail,
                                  [ident, active[ident]["sent_at"]])
                 del active[ident]
         self.state.write_snapshot(filename, active)

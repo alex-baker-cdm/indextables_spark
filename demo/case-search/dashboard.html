@@ -102,6 +102,10 @@ function render(data) {
         const scope = d.query === 'processor timeout · 2026-01-14 · card' ? (w?.parity?.[0]?.query ?? d.query) : d.query;
         if (scope) add(item, 'p', 'Probe: ' + scope);
       }
+      if (row.kind === 'resolved' && d.kind === 'search_parity_mismatch' && d.measurements) {
+        const m = d.measurements;
+        add(item, 'p', m.route + ': ' + m.index_rows + ' vs ' + m.raw_rows + ' matching event IDs; identical ID sets · IndexTables ' + m.index_build);
+      }
       if (d.planted) add(item, 'p', 'Planted payment incident · ' + d.day + ' · ' + d.product, 'warning');
     }
     if (row.link && /^https?:\/\//.test(row.link)) { const link = add(item, 'a', 'Evidence'); link.href = row.link; }
