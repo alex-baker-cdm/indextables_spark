@@ -18,6 +18,10 @@ TABLES = {
         ("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("action", "VARCHAR"),
         ("reason", "VARCHAR"), ("link", "VARCHAR"),
     ),
+    "AGENT_FINDINGS": (
+        ("ts", "TIMESTAMP_TZ"), ("event_id", "VARCHAR"), ("lead", "INTEGER"),
+        ("verdict", "VARCHAR"), ("summary", "VARCHAR"), ("session", "VARCHAR"), ("link", "VARCHAR"),
+    ),
     "AGENT_SNAPSHOTS": (("ts", "TIMESTAMP_TZ"), ("snapshot", "VARCHAR")),
 }
 
@@ -133,7 +137,7 @@ class AgentState:
         path.write_text(json.dumps(event, indent=2) + "\n")
         return event
 
-    def decide(self, ident, action, reason, link):
+    def require_event(self, ident):
         if len(ident) != 16 or any(c not in "0123456789abcdef" for c in ident):
             raise ValueError("Use the event ID printed by the watcher.")
         exists = (self.work / "events" / f"{ident}.json").is_file()
@@ -142,6 +146,23 @@ class AgentState:
                                             (self.source, ident)))
         if not exists:
             raise ValueError("No such event in this workspace.")
+
+    def decide(self, ident, action, reason, link, sessions=()):
+        self.require_event(ident)
+        if isinstance(link, list) or sessions:
+            links = (link or []) if isinstance(link, list) or not link else [link]
+            link = json.dumps({"links": links, "sessions": list(sessions)})
         record = {"ts": utc_now(), "event_id": ident, "action": action, "reason": reason, "link": link}
         self.write("AGENT_DECISIONS", record)
+        return record
+
+    def finding(self, ident, lead, verdict, summary, session, link=None):
+        self.require_event(ident)
+        if lead not in (1, 2, 3) or verdict not in {"confirmed", "ruled_out"}:
+            raise ValueError("Use lead 1, 2, or 3 and verdict confirmed or ruled_out.")
+        if not summary.strip() or not session.startswith("https://") or (link and not link.startswith("https://")):
+            raise ValueError("Give a summary and HTTPS evidence URLs.")
+        record = {"ts": utc_now(), "event_id": ident, "lead": lead, "verdict": verdict,
+                  "summary": summary, "session": session, "link": link}
+        self.write("AGENT_FINDINGS", record)
         return record

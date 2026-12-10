@@ -12,6 +12,20 @@ from watcher import reconcile, tick
 
 
 class WatcherTest(unittest.TestCase):
+    def test_dispatch_and_three_findings_keep_event_and_session_links(self):
+        with TemporaryDirectory() as directory:
+            state = AgentState(Path(directory), "fixture", {})
+            event = state.event("payment_failure_spike", "warning", "investigate", {}, "bank")
+            ident = event["id"]
+            sessions = [f"https://example.com/lead-{i}" for i in (1, 2, 3)]
+            dispatch = state.decide(ident, "dispatch", "One investigator per lead.", [], sessions)
+            self.assertEqual(json.loads(dispatch["link"])["sessions"], sessions)
+            for i, session in enumerate(sessions, 1):
+                state.finding(ident, i, "confirmed" if i == 1 else "ruled_out", "Evidence", session)
+            self.assertEqual([(row["event_id"], row["lead"], row["session"])
+                              for row in state.recent("AGENT_FINDINGS")],
+                             [(ident, i, session) for i, session in enumerate(sessions, 1)])
+
     def test_reconciles_across_services_and_reports_missing_groups(self):
         summary = [("2026-01-14", "card", "payments", 10, 2),
                    ("2026-01-14", "card", "app", 0, 0)]
@@ -58,18 +72,24 @@ class WatcherTest(unittest.TestCase):
             service = SimpleNamespace(agent=lambda: state, args=SimpleNamespace(source="fixture", index_build="0.5.5"))
             delivery = Delivery(service, dry_run=True)
             kind = "payment_failure_spike"
-            event = state.event(kind, "warning", "investigate", {"planted": True}, ["2026-01-15", "bank", "payments"])
+            opening = {"day": "2026-01-15", "product": "bank", "service": "payments", "planted": True,
+                       "release": "routing", "attempted": 28000, "failed": 868, "failure_rate": .031}
+            event = state.event(kind, "warning", "investigate", opening, ["2026-01-15", "bank", "payments"])
             delivery.update([event], {kind})
             delivery.update([event], {kind})
             delivery.update([], set())
             outbox = state.work / "webhook-outbox.jsonl"
             self.assertEqual(len(outbox.read_text().splitlines()), 1)
-            delivery.update([], {kind})
-            delivery.update([], {kind})
+            delivery.update([], {kind}, summary_checked=True)
+            delivery.update([], {kind}, summary_checked=True)
             trip, resolved = map(json.loads, outbox.read_text().splitlines())
             self.assertEqual((trip["type"], resolved["type"]), ("summary_anomaly", "resolved"))
             self.assertEqual(trip["dedup_key"], resolved["dedup_key"])
             self.assertTrue(resolved["planted"])
+            self.assertEqual(resolved["measurements"]["cleared_by"], "reset")
+            self.assertEqual(resolved["measurements"]["attempted"], 0)
+            self.assertEqual(resolved["measurements"]["failed"], 0)
+            self.assertIsNone(resolved["measurements"]["failure_rate"])
             self.assertEqual([row["kind"] for row in state.recent("AGENT_EVENTS")], [kind, "resolved"])
 
     def test_live_delivery_skips_only_the_historical_planted_anomaly(self):

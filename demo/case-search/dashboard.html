@@ -4,14 +4,15 @@
 <meta name="viewport" content="width=device-width">
 <title>Payment platform · Devin watch</title>
 <style>
-  body{margin:auto;max-width:1120px;padding:2rem;font:18px/1.5 system-ui,sans-serif;color:#17233a;background:#f1f5f9}
+  body{margin:0;padding:2rem;font:18px/1.5 system-ui,sans-serif;color:#17233a;background:#f1f5f9}
   h1,h2,p{margin:.35rem 0 1rem} h2{font-size:1.2rem} header{margin-bottom:1.4rem}
-  main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:1rem}
+  main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+  @media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
   section{border:1px solid #cbd5e1;border-radius:12px;padding:1rem;background:white}
   .wide{grid-column:1/-1} table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
   td,th{border-bottom:1px solid #e2e8f0;padding:.4rem;vertical-align:top} .warning{color:#9a3412;font-weight:bold}
   .good{color:#166534} .muted{color:#475569} svg{display:block;width:100%;height:auto}
-  a{color:#1d4ed8} li{margin-bottom:.5rem}
+  a{color:#1d4ed8} li{margin-bottom:.5rem} #summary td:first-child{white-space:nowrap}
 </style>
 <header><p class="muted">Synthetic payment events · Capital One demo</p>
 <h1>C1 demo prep</h1>
@@ -19,13 +20,14 @@
 <main>
 <section><h2>Latest daily payment summary</h2><div id="summary"></div></section>
 <section><h2>Search parity and reconciliation</h2><div id="parity"></div></section>
-<section class="wide"><h2>Probe p95 over time</h2><div id="telemetry"></div></section>
-<section><h2>Platform events and Devin decisions</h2><ol id="timeline"></ol></section>
-<section><h2>Measured optimization history</h2><div id="rounds"></div></section>
+<section class="wide"><h2>Probe p95 over time</h2><p>Summary: Snowflake daily payment rollup. IndexTables: uncapped text search for “processor timeout”; separate from the scoped parity check. The rolling p95 uses up to 20 successful probes.</p><div id="telemetry"></div></section>
+<section class="wide"><h2>Platform events and Devin decisions</h2><ul id="timeline"></ul></section>
+<section class="wide"><h2>Measured optimization history</h2><div id="rounds"></div></section>
 </main>
 <script>
 const el = id => document.getElementById(id);
 const format = new Intl.NumberFormat();
+const shortDay = value => new Intl.DateTimeFormat('en-US', {month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(value));
 function add(parent, tag, value, className) {
   const node = document.createElement(tag);
   node.textContent = value;
@@ -42,7 +44,18 @@ function table(id, headers, rows) {
   const body = add(t, 'tbody', '');
   rows.forEach(values => {
     const row = add(body, 'tr', '');
-    values.forEach(value => add(row, 'td', value));
+    values.forEach(value => {
+      const cell = add(row, 'td', Array.isArray(value) ? '' : value);
+      if (Array.isArray(value)) evidence(cell, value);
+    });
+  });
+}
+const pr = number => 'https://github.com/alex-baker-cdm/indextables_spark/pull/' + number;
+const session = id => 'https://devin-gtm.devinenterprise.com/sessions/devin-' + id;
+function evidence(parent, links) {
+  links.filter(([, href]) => /^https?:\/\//.test(href ?? '')).forEach(([label, href], index) => {
+    if (index) parent.append(' · ');
+    add(parent, 'a', label).href = href;
   });
 }
 function charts(rows) {
@@ -60,30 +73,61 @@ function charts(rows) {
       ' · ' + (group.length - good.length) + ' errors / ' + group.length + ' probes');
     if (values.length < 2) continue;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 600 44');
+    svg.setAttribute('viewBox', '0 0 600 92');
     svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', group.at(-1).route + ' rolling p95 trend, oldest to newest');
+    const ceiling = Math.max(1, Math.ceil(Math.max(...values)));
+    const first = Date.parse(good[0].ts);
+    const last = Date.parse(good.at(-1).ts);
+    function chartNode(tag, attrs, text) {
+      const node = document.createElementNS(svg.namespaceURI, tag);
+      Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+      if (text) node.textContent = text;
+      svg.append(node);
+      return node;
+    }
+    chartNode('path', {d:'M 64 16 V 60 H 596', fill:'none', stroke:'currentColor'});
+    chartNode('text', {x:0,y:20}, ceiling + ' ms');
+    chartNode('text', {x:0,y:64}, '0 ms');
+    const clock = ts => new Date(ts).toISOString().slice(0, 16).replace('T', ' ');
+    chartNode('text', {x:64,y:81}, clock(first));
+    chartNode('text', {x:330,y:81,'text-anchor':'middle'}, 'Time (UTC)');
+    chartNode('text', {x:596,y:81,'text-anchor':'end'}, clock(last));
     const line = document.createElementNS(svg.namespaceURI, 'polyline');
-    line.setAttribute('points', values.map((v, i) => [i * 600 / (values.length - 1), 41 - v * 37 / Math.max(...values, 1)].join(',')).join(' '));
+    line.setAttribute('points', values.map((v, i) => [
+      64 + 532 * (last > first ? (Date.parse(good[i].ts) - first) / (last - first) : i / (values.length - 1)),
+      60 - v * 44 / ceiling,
+    ].join(',')).join(' '));
     line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#1d4ed8'); line.setAttribute('stroke-width', '2');
     svg.append(line); target.append(svg);
   }
 }
 function render(data) {
   const w = data.watcher;
+  const build = w?.index_build?.startsWith('13055d1') ? '0.5.5 + PR #3 fix (13055d1)' : w?.index_build;
   el('status').textContent = (data.store === 'snowflake' ? 'Snowflake' : 'DuckDB stand-in') +
-    (w ? ' · IndexTables ' + w.index_build + ' · Last check ' + new Date(w.ts).toLocaleTimeString() : ' · Waiting for first watcher tick');
+    (w ? ' · IndexTables ' + build + ' · Last check ' + new Date(w.ts).toLocaleTimeString() : ' · Waiting for first watcher tick');
   const payments = (w?.summaries ?? []).filter(row => row[2] === 'payments');
   const day = payments.at(-1)?.[0];
   table('summary', ['Day', 'Product', 'Payments', 'Failed', 'Rate'], payments.filter(row => row[0] === day)
-    .map(row => [row[0], row[1], format.format(row[3]), format.format(row[4]), (100 * row[5]).toFixed(2) + '%']));
+    .map(row => [shortDay(row[0]), row[1], format.format(row[3]), format.format(row[4]), (100 * row[5]).toFixed(2) + '%']));
   for (const row of el('summary').querySelectorAll('tbody tr')) {
-    if (w?.planted_release?.day === row.cells[0].textContent && row.cells[1].textContent === 'bank') row.className = 'warning';
+    if (w?.planted_release?.day === day && row.cells[1].textContent === 'bank') row.className = 'warning';
   }
   if (w?.planted_release) add(el('summary'), 'p', 'Planted incident: bank routing release · ' + w.planted_release.day, 'warning');
+  evidence(add(el('summary'), 'p', ''), [
+    ['January 14 timeout fix (PR #2)', pr(2)],
+    ['Investigator 1', session('9b33b4c9ed3a4b42bf33b4621c3dad4e')],
+    ['Investigator 2', session('c70b2906da9445f9b5fc29bd0659ab79')],
+    ['Investigator 3', session('4d1475e8aa7e42c9be92d657464c62ec')],
+  ]);
   table('parity', ['Index route', 'Matching event IDs: IndexTables / raw Parquet', 'Status'], (w?.parity ?? [])
     .map(row => [row.route, String(row.index_rows ?? '—') + ' / ' + String(row.raw_rows ?? '—'), row.parity ? 'Match' : 'Mismatch or unavailable']));
   if (w?.parity?.length) el('parity').prepend(add(el('parity'), 'p', 'Probe: ' + w.parity[0].query));
+  evidence(add(el('parity'), 'p', ''), [
+    ['Timestamp fix (PR #3)', pr(3)], ['Fix session', session('2779806fabe04a71aa1c69bab2ae752e')],
+    ['Split pruning (PR #6)', pr(6)],
+  ]);
   if (w) {
     add(el('parity'), 'p', w.reconciliation === null ? 'Reconciliation unavailable' :
       w.reconciliation.length ? w.reconciliation.length + ' count mismatches' : 'Payments reconcile by day and product',
@@ -92,25 +136,85 @@ function render(data) {
   }
   charts(data.telemetry);
   const timeline = el('timeline'); timeline.replaceChildren();
-  [...data.events, ...data.decisions].sort((a,b) => b.ts.localeCompare(a.ts)).forEach(row => {
-    const text = row.kind ? row.kind.replaceAll('_', ' ') + ' · ' + row.action.replaceAll('_', ' ') : row.action + ': ' + row.reason;
+  const details = new Map(data.events.map(row => [row.id, JSON.parse(row.detail)]));
+  const corrections = data.events.filter(row => row.kind === 'resolved' && details.get(row.id).corrects_event_id);
+  const events = data.events.filter(row => {
+    if (row.kind !== 'resolved') return true;
+    const detail = details.get(row.id);
+    return !corrections.some(correction => {
+      const corrected = details.get(correction.id);
+      return (detail.webhook_event_id ?? detail.original + '-resolved') === corrected.corrects_event_id
+        && row.ts <= correction.ts;
+    });
+  });
+  const findings = data.findings ?? [];
+  function showLinks(item, row) {
+    if (!row.link) return;
+    if (!row.link.startsWith('{')) { evidence(item, [['Evidence', row.link]]); return; }
+    const entry = JSON.parse(row.link);
+    evidence(item, [...entry.links.map((href, i) => ['Evidence ' + (i + 1), href]),
+      ...entry.sessions.map((href, i) => ['Lead ' + (i + 1) + ' session', href])]);
+  }
+  const nested = new Set(events.filter(row => findings.some(f => f.event_id === row.id)
+    || data.decisions.some(d => d.event_id === row.id && d.action === 'dispatch')).map(row => row.id));
+  [...events, ...data.decisions.filter(row => !nested.has(row.event_id))].sort((a,b) => b.ts.localeCompare(a.ts)).forEach(row => {
+    const text = row.kind === 'resolved' ? 'Resolved: ' + (details.get(row.id).kind ?? 'event').replaceAll('_', ' ')
+      : row.kind ? row.kind.replaceAll('_', ' ') + ' · ' + row.action.replaceAll('_', ' ') : row.action + ': ' + row.reason;
     const item = add(timeline, 'li', text);
+    const timestamp = add(item, 'time', ' · ' + new Date(row.ts).toLocaleString(), 'muted');
+    timestamp.dateTime = row.ts;
     if (row.kind) {
-      const d = JSON.parse(row.detail);
+      const d = details.get(row.id);
+      if (d.corrects_event_id) add(item, 'p', 'Correction ' + (d.webhook_event_id ?? row.id) + ' supersedes ' + d.corrects_event_id);
       if (row.kind === 'search_parity_mismatch') {
         add(item, 'p', d.route + ': ' + d.index_rows + ' vs ' + d.raw_rows + ' matching event IDs (IndexTables vs raw Parquet)', 'warning');
         const scope = d.query === 'processor timeout · 2026-01-14 · card' ? (w?.parity?.[0]?.query ?? d.query) : d.query;
         if (scope) add(item, 'p', 'Probe: ' + scope);
       }
-      if (row.kind === 'resolved' && d.kind === 'search_parity_mismatch' && d.measurements) {
+      if (row.kind === 'resolved') {
         const m = d.measurements;
-        add(item, 'p', m.route + ': ' + m.index_rows + ' vs ' + m.raw_rows + ' matching event IDs; identical ID sets · IndexTables ' + m.index_build.slice(0, 8));
+        const opening = details.get(d.original);
+        const identity = m ?? opening;
+        const label = identity?.route ?? (identity?.day ? identity.product + ' · ' + shortDay(identity.day) : '');
+        let result = 'Resolution measurements were not recorded';
+        if (m?.cleared_by === 'reset') result = 'Cleared by reset · ' + m.failed + ' failed / ' + m.attempted + ' attempted';
+        else if (m?.parity) result = m.index_rows + ' vs ' + m.raw_rows + ' matching event IDs; identical ID sets · IndexTables ' + m.index_build.slice(0, 8);
+        else if (m?.failure_rate != null) result = format.format(m.failed) + ' failed / ' + format.format(m.attempted) + ' attempted (' + (100 * m.failure_rate).toFixed(2) + '%)';
+        else if (m?.latency_ms != null) result = Math.round(m.latency_ms) + ' ms · threshold ' + Math.round(m.threshold_ms) + ' ms';
+        else if (m?.reconciles) result = 'Payment counts reconcile';
+        else if (m?.probes) result = m.errors.length + ' errors / ' + m.probes + ' probes';
+        add(item, 'p', (label ? label + ': ' : '') + result);
       }
       if (d.planted) add(item, 'p', 'Planted payment incident · ' + d.day + ' · ' + d.product, 'warning');
+      if (row.kind === 'payment_failure_spike') add(item, 'span', ' · ' + d.product + ' · ' + shortDay(d.day) +
+        ': ' + format.format(d.failed) + ' failed / ' + format.format(d.attempted) + ' attempted (' + (100 * d.failure_rate).toFixed(2) + '%).');
+      if (nested.has(row.id)) {
+        const thread = add(item, 'ul', '');
+        const decisions = data.decisions.filter(decision => decision.event_id === row.id);
+        function showDecision(decision) {
+          const entry = add(thread, 'li', new Date(decision.ts).toLocaleString() + ' · ' +
+            (decision.action === 'conclusion' ? 'Conclusion: ' : 'Decision: ' + decision.action + ' — ') + decision.reason + ' ');
+          showLinks(entry, decision);
+        }
+        decisions.filter(decision => decision.action !== 'conclusion').forEach(showDecision);
+        findings.filter(finding => finding.event_id === row.id).forEach(finding => {
+          const entry = add(thread, 'li', new Date(finding.ts).toLocaleString() + ' · Lead ' + finding.lead + ' ' +
+            finding.verdict.replaceAll('_', ' ') + ': ' + finding.summary + ' ');
+          evidence(entry, [['Session', finding.session], ['Evidence', finding.link]]);
+        });
+        decisions.filter(decision => decision.action === 'conclusion').forEach(showDecision);
+      }
     }
-    if (row.link && /^https?:\/\//.test(row.link)) { const link = add(item, 'a', 'Evidence'); link.href = row.link; }
+    showLinks(item, row);
   });
-  table('rounds', ['Candidate', 'Result'], data.rounds.map(row => [row.candidate, (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason]));
+  const candidates = {'optimized.yaml':'Structured full-text comparator', 'scoped-timeout-search.yaml':'Scoped timeout search',
+    'parquet-fastfields.yaml':'Parquet fast fields', 'prewarm-index.yaml':'Prewarm IndexTables', 'snowflake-result-cache.yaml':'Snowflake result cache'};
+  table('rounds', ['Candidate', 'Before → after', 'Result'], data.rounds.map(row => [
+    row.candidate === 'reuse-index-plan.yaml' ? [['Plan reuse (PR #5)', pr(5)]] : (candidates[row.candidate] ?? row.candidate),
+    row.candidate === 'reuse-index-plan.yaml' ? 'p50: 581 → 115 ms · p95: 797 → 142 ms (30 samples per path)'
+      : row.before_p95 == null ? '—' : 'p95: ' + Math.round(row.before_p95) + ' → ' + Math.round(row.after_p95) + ' ms',
+    (row.kept ? 'Kept: ' : 'Rejected: ') + row.reason,
+  ]));
 }
 async function refresh() {
   try {
