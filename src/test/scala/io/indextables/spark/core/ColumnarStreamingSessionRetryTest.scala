@@ -27,12 +27,28 @@ class ColumnarStreamingSessionRetryTest extends AnyFunSuite {
       "kind: Other(Some(TransientError)), source: hyper_util::client::legacy::Error(SendRequest, " +
       "hyper::Error(IncompleteMessage)), connection: Unknown } }))"
 
+  private val connectTimeout =
+    "Failed to start streaming retrieval: Warmup failed: dispatch failure: timeout: client error (Connect): " +
+      "HTTP connect timeout occurred after 3.1s: timed out"
+
   test("retries a dropped S3 connection before the streaming session starts") {
     var calls   = 0
     val session = new Object
     val result = ColumnarPartitionReader.startStreamingSession("test.split", Map.empty) {
       calls += 1
       if (calls == 1) throw new RuntimeException(droppedConnection)
+      session
+    }
+    assert(result eq session)
+    assert(calls == 2)
+  }
+
+  test("retries an S3 connect timeout before the streaming session starts") {
+    var calls   = 0
+    val session = new Object
+    val result = ColumnarPartitionReader.startStreamingSession("test.split", Map.empty) {
+      calls += 1
+      if (calls == 1) throw new RuntimeException(connectTimeout)
       session
     }
     assert(result eq session)
@@ -59,6 +75,7 @@ class ColumnarStreamingSessionRetryTest extends AnyFunSuite {
     Seq(
       "Failed to start streaming retrieval: Warmup failed: ExpiredToken",
       droppedConnection.replace("TransientError", "Unknown"),
+      connectTimeout.replace("(Connect): HTTP connect timeout", "(SendRequest): HTTP read timeout"),
       "Failed to start streaming retrieval: Warmup failed: dispatch failure: DNS error"
     ).foreach { message =>
       var calls = 0

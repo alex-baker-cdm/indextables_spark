@@ -236,7 +236,7 @@ spark.indextables.read.defaultLimit: 250 (default: 250, max docs per partition w
 ## Streaming Read Startup
 
 `spark.indextables.read.streamingStart.maxAttempts` defaults to `3` and accepts `1`–`10`, including the initial attempt.
-Set it to `1` to disable retries. Retries apply only to dropped S3 connections during native query warmup, before any
+Set it to `1` to disable retries. Retries apply only to dropped S3 connections and S3 connect timeouts during native query warmup, before any
 rows have been returned; failures while fetching later batches are not retried by the reader.
 
 ## Splits Per Task
