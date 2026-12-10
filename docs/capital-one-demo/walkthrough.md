@@ -11,7 +11,7 @@ Run commands from `demo/case-search` in the [configured demo shell](https://gith
 3. **Catch the real bug** — [Open the Snowflake-backed dashboard](https://capone-payment-events-ops--vssay198.preview.devinapps.com) (Devin sign-in). Show **Search parity and reconciliation**, then **Platform events and Devin decisions**.\
    “One index mode found nothing; the raw files had 480 matches. The payment incident is planted; the IndexTables bug is real. The watch loop reported the mismatch to C1 demo prep.”
 4. **Catch the optimization** — [Open PR #7](https://github.com/alex-baker-cdm/indextables_spark/pull/7).\
-   “After fixing the bug, the Bot found skipping 13 of 14 index files saved no time. It profiled four file-list requests per search, three identical, and cut them to two. Searches typically fell from 664 to 400 milliseconds with identical results.”
+   “After fixing the bug, the Bot found skipping 13 of 14 index files saved no time. Profiling showed four file-list requests per search, three identical; it cut them to two. Searches typically fell from 664 to 400 milliseconds with identical results.”
 5. **Return to the live incident** — `python case_search.py --jar indextables.jar search-events 'bank route rejected' --day 2026-01-15 --product bank`.\
    “The alert flagged 868 of 28,000 bank payments. It’s event-driven: the alert prompts C1 demo prep to start three Devins in parallel. Watch their verdicts on one real lead and two decoys.”
 
