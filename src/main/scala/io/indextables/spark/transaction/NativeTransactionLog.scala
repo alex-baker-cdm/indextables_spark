@@ -332,14 +332,25 @@ class NativeTransactionLog(
 
   override def listFiles(): Seq[AddAction] = {
     assertTableReadable()
+    listUnfilteredFiles().files
+  }
+
+  private[spark] def listFilesForPlanning(snapshot: => Option[TxLogSnapshotInfo]): Seq[AddAction] = {
+    val checkEnabled = options.getBoolean(ProtocolVersion.PROTOCOL_CHECK_ENABLED, true)
+    if (checkEnabled) ProtocolVersion.validateReaderVersion(protocolFromSnapshot(snapshot))
+    val result = listUnfilteredFiles()
+    if (checkEnabled) ProtocolVersion.validateReaderVersion(result.protocol)
+    result.files
+  }
+
+  private def listUnfilteredFiles(): NativeListFilesResult =
     // Include stats — admin commands, statistics, REPAIR need minValues/maxValues
     listFilesArrow(
       partitionFilters = null,
       dataFilters = null,
       excludeCooldown = false,
       includeStats = true
-    ).files
-  }
+    )
 
   override def listFilesWithPartitionFilters(partitionFilters: Seq[Filter]): Seq[AddAction] =
     listFilesWithAllFilters(partitionFilters, Seq.empty)
@@ -533,21 +544,25 @@ class NativeTransactionLog(
   override def isPartitioned(): Boolean =
     getPartitionColumns().nonEmpty
 
-  override def getMetadata(): MetadataAction = withSnapshot[MetadataAction](
-    throw new RuntimeException(s"No metadata found in transaction log for $nativeTablePath")
-  ) { snapshot =>
-    val metadataJson = snapshot.getMetadataJson
-    if (metadataJson == null || metadataJson.isEmpty) {
-      throw new RuntimeException(s"No metadata found in transaction log for $nativeTablePath")
-    }
-    parseMetadataJson(metadataJson)
-  }
+  private[spark] def readSnapshot(): Option[TxLogSnapshotInfo] = Option(getOrRefreshSnapshot())
 
-  override def getProtocol(): ProtocolAction = withSnapshot(ProtocolVersion.defaultProtocol()) { snapshot =>
-    val protocolJson = snapshot.getProtocolJson
-    if (protocolJson == null || protocolJson.isEmpty) ProtocolVersion.legacyProtocol()
-    else mapper.readValue(protocolJson, classOf[ProtocolAction])
-  }
+  override def getMetadata(): MetadataAction = metadataFromSnapshot(readSnapshot())
+
+  private[spark] def metadataFromSnapshot(snapshot: Option[TxLogSnapshotInfo]): MetadataAction =
+    snapshot
+      .flatMap(s => Option(s.getMetadataJson))
+      .filter(_.nonEmpty)
+      .map(parseMetadataJson)
+      .getOrElse(throw new RuntimeException(s"No metadata found in transaction log for $nativeTablePath"))
+
+  override def getProtocol(): ProtocolAction = protocolFromSnapshot(readSnapshot())
+
+  private def protocolFromSnapshot(snapshot: Option[TxLogSnapshotInfo]): ProtocolAction =
+    snapshot.fold(ProtocolVersion.defaultProtocol()) { s =>
+      val protocolJson = s.getProtocolJson
+      if (protocolJson == null || protocolJson.isEmpty) ProtocolVersion.legacyProtocol()
+      else mapper.readValue(protocolJson, classOf[ProtocolAction])
+    }
 
   override def assertTableReadable(): Unit = {
     val checkEnabled = options.getBoolean(ProtocolVersion.PROTOCOL_CHECK_ENABLED, true)

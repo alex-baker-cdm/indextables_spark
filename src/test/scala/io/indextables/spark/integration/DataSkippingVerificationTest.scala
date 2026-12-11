@@ -26,6 +26,7 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap
 
 import org.apache.hadoop.fs.Path
 
+import io.indextables.jni.txlog.TxLogSnapshotInfo
 import io.indextables.spark.core.{
   IndexTables4SparkInputPartition,
   IndexTables4SparkMultiSplitInputPartition,
@@ -37,6 +38,8 @@ import io.indextables.spark.transaction.{
   MetadataAction,
   NativeTransactionLog,
   ProtocolAction,
+  ProtocolVersion,
+  ProtocolVersionException,
   TransactionLogFactory,
   TransactionLogInterface
 }
@@ -134,9 +137,15 @@ class DataSkippingVerificationTest extends TestBase with BeforeAndAfterEach {
     transactionLog.addFile(
       createAddActionWithStats("all.tnt4s", minValues = Map("id" -> "1"), maxValues = Map("id" -> "10"))
     )
-    val options = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
+    val options               = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
     var separateSnapshotReads = 0
+    var sharedSnapshotReads   = 0
     val log = new NativeTransactionLog(testTablePath, options) {
+      override private[spark] def readSnapshot(): Option[TxLogSnapshotInfo] = {
+        sharedSnapshotReads += 1
+        super.readSnapshot()
+      }
+
       override def getMetadata(): MetadataAction = {
         separateSnapshotReads += 1
         super.getMetadata()
@@ -151,6 +160,20 @@ class DataSkippingVerificationTest extends TestBase with BeforeAndAfterEach {
     builder.pushFilters(Array(IsNotNull("name")))
     extractPaths(builder.build().toBatch.planInputPartitions()) shouldBe Seq("all.tnt4s")
     separateSnapshotReads shouldBe 0
+    sharedSnapshotReads shouldBe 1
+  }
+
+  test("planning rejects a protocol upgrade after the shared snapshot was read") {
+    val log      = transactionLog.asInstanceOf[NativeTransactionLog]
+    val snapshot = log.readSnapshot()
+    val requiredVersion = ProtocolVersion.CURRENT_READER_VERSION + 1
+    log.upgradeProtocol(requiredVersion, requiredVersion)
+
+    log.getProtocol().minReaderVersion shouldBe requiredVersion
+    val error = intercept[ProtocolVersionException] {
+      log.listFilesForPlanning(snapshot)
+    }
+    error.getMessage should include(s"requires reader version $requiredVersion")
   }
 
   test("data skipping should reduce scanned partitions with EqualTo filter") {
