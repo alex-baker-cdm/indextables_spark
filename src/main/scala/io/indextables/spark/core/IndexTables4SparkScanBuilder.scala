@@ -698,7 +698,8 @@ class IndexTables4SparkScanBuilder(
           indexQueryFilters,
           effectiveUnsupportedFilters.iterator.filter { filter =>
             deferredTimestampRangeValue(filter).exists(_.isInstanceOf[java.sql.Timestamp])
-          }.toVector
+          }.toVector,
+          partitionColumnsHint = if (effectiveFilters.nonEmpty) partitionColumnsFromMetadata() else None
         )
     }
 
@@ -2411,12 +2412,15 @@ class IndexTables4SparkScanBuilder(
 
   /** Get partition columns from the transaction log metadata. */
   private def getPartitionColumns(): Set[String] =
+    partitionColumnsFromMetadata().map(_.toSet).getOrElse(Set.empty)
+
+  private def partitionColumnsFromMetadata(): Option[Seq[String]] =
     try {
-      tableMetadata.partitionColumns.toSet
+      Some(tableMetadata.partitionColumns)
     } catch {
       case e: Exception =>
         logger.debug(s"PARTITION COLUMNS: Failed to get partition columns from transaction log: ${e.getMessage}")
-        Set.empty
+        None
     }
 
   /**

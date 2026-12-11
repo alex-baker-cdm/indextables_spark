@@ -57,8 +57,10 @@ class DataSkippingVerificationTest extends TestBase with BeforeAndAfterEach {
   }
 
   test("unfiltered native scan plans from the Arrow response without separate metadata reads") {
-    transactionLog.addFile(createAddActionWithStats("all.tnt4s", minValues = Map("id" -> "1"), maxValues = Map("id" -> "10")))
-    val options = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
+    transactionLog.addFile(
+      createAddActionWithStats("all.tnt4s", minValues = Map("id" -> "1"), maxValues = Map("id" -> "10"))
+    )
+    val options       = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
     var metadataReads = 0
     val log = new NativeTransactionLog(testTablePath, options) {
       override def getPartitionColumns(): Seq[String] = {
@@ -72,16 +74,52 @@ class DataSkippingVerificationTest extends TestBase with BeforeAndAfterEach {
       }
     }
     val projection = StructType(Seq(StructField("name", StringType, false)))
-    val scan = new IndexTables4SparkScan(spark, log, projection, Array.empty, options, config = Map.empty)
+    val scan       = new IndexTables4SparkScan(spark, log, projection, Array.empty, options, config = Map.empty)
     val partitions = scan.planInputPartitions()
 
     extractPaths(partitions) shouldBe Seq("all.tnt4s")
     partitions.foreach {
-      case p: IndexTables4SparkInputPartition      => p.fullTableSchema.fieldNames.toSeq should contain("id")
+      case p: IndexTables4SparkInputPartition           => p.fullTableSchema.fieldNames.toSeq should contain("id")
       case p: IndexTables4SparkMultiSplitInputPartition => p.fullTableSchema.fieldNames.toSeq should contain("id")
-      case other => fail(s"Unexpected partition: ${other.getClass}")
+      case other                                        => fail(s"Unexpected partition: ${other.getClass}")
     }
     metadataReads shouldBe 0
+  }
+
+  test("native scan rechecks filter classification when the partition hint is stale") {
+    transactionLog.addFile(
+      createAddActionWithStats("low.tnt4s", minValues = Map("id" -> "1"), maxValues = Map("id" -> "10"))
+    )
+    transactionLog.addFile(
+      createAddActionWithStats("high.tnt4s", minValues = Map("id" -> "11"), maxValues = Map("id" -> "20"))
+    )
+    val options           = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
+    val schema            = transactionLog.getSchema().get
+    var partitionReads    = 0
+    val log = new NativeTransactionLog(testTablePath, options) {
+      override def getPartitionColumns(): Seq[String] = {
+        partitionReads += 1
+        super.getPartitionColumns()
+      }
+    }
+
+    def planWithHint(columns: Seq[String]): Seq[String] =
+      extractPaths(
+        new IndexTables4SparkScan(
+          spark,
+          log,
+          schema,
+          Array(EqualTo("id", 15L)),
+          options,
+          config = Map.empty,
+          partitionColumnsHint = Some(columns)
+        ).planInputPartitions()
+      )
+
+    planWithHint(Seq.empty) shouldBe Seq("high.tnt4s")
+    partitionReads shouldBe 0
+    planWithHint(Seq("id")) shouldBe Seq("high.tnt4s")
+    partitionReads shouldBe 1
   }
 
   test("data skipping should reduce scanned partitions with EqualTo filter") {

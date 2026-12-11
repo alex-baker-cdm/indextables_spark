@@ -57,7 +57,8 @@ class IndexTables4SparkScan(
   limit: Option[Int] = None,
   config: Map[String, String], // Direct config instead of broadcast
   indexQueryFilters: Array[Any] = Array.empty,
-  dataSkippingOnlyFilters: Seq[Filter] = Seq.empty)
+  dataSkippingOnlyFilters: Seq[Filter] = Seq.empty,
+  partitionColumnsHint: Option[Seq[String]] = None)
     extends Scan
     with Batch
     with SupportsReportStatistics {
@@ -66,7 +67,8 @@ class IndexTables4SparkScan(
 
   // Full table schema for data skipping type lookup (not just projected columns)
   // This is needed because filters may reference columns not in the projection
-  private lazy val fullTableSchema: StructType = transactionLog.getSchema().getOrElse(readSchema)
+  private lazy val fullTableSchema: StructType =
+    cachedListFilesResult.schema.orElse(transactionLog.getSchema()).getOrElse(readSchema)
 
   // Optional metrics accumulator for collecting batch optimization statistics
   // Set via enableMetricsCollection() for testing/monitoring
@@ -86,25 +88,34 @@ class IndexTables4SparkScan(
   // Uses lazy val for thread-safe, once-only initialization
   private lazy val cachedFilteredActions: Seq[AddAction] = cachedListFilesResult.files
 
-  // Full result including metadata and metrics — computed once via single native JNI call
-  // Replaces: getPartitionColumns + listFilesWithPartitionFilters + applyDataSkipping + getSchema
+  // Full result including metadata and metrics — normally computed via one native JNI call.
   private lazy val cachedListFilesResult: NativeListFilesResult = {
-    // Separate partition vs data filters using shared utility
-    val partitionColumns                = transactionLog.getPartitionColumns()
-    val (partitionFilters, pushedDataFilters) = SparkFilterToNativeFilter.splitFilters(pushedFilters, partitionColumns)
-    val dataFilters                          = pushedDataFilters ++ dataSkippingOnlyFilters
-
-    // Single native call: partition pruning + data skipping + cooldown filtering + metadata
     val result = transactionLog match {
       case ntl: NativeTransactionLog =>
-        ntl.listFilesWithMetadata(partitionFilters, dataFilters, excludeCooldown = false)
+        def list(partitionColumns: Seq[String]): NativeListFilesResult = {
+          val (partitionFilters, dataFilters) = SparkFilterToNativeFilter.splitFilters(pushedFilters, partitionColumns)
+          ntl.listFilesWithMetadata(partitionFilters, dataFilters ++ dataSkippingOnlyFilters, excludeCooldown = false)
+        }
+
+        if (pushedFilters.isEmpty) {
+          list(Seq.empty)
+        } else {
+          val partitionColumns = partitionColumnsHint.getOrElse(ntl.getPartitionColumns())
+          val result = list(partitionColumns)
+          // If the log changed after optimization, do not trust pruning with the old partition columns.
+          if (partitionColumnsHint.isDefined && result.partitionColumns != partitionColumns)
+            list(ntl.getPartitionColumns())
+          else result
+        }
       case _ =>
         // Fallback for non-native implementations (tests with mock txlog)
-        val files = transactionLog.listFilesWithAllFilters(partitionFilters, dataFilters)
+        val partitionColumns = transactionLog.getPartitionColumns()
+        val (partitionFilters, dataFilters) = SparkFilterToNativeFilter.splitFilters(pushedFilters, partitionColumns)
+        val files = transactionLog.listFilesWithAllFilters(partitionFilters, dataFilters ++ dataSkippingOnlyFilters)
         NativeListFilesResult(
           files = files,
           schema = transactionLog.getSchema(),
-          partitionColumns = transactionLog.getPartitionColumns(),
+          partitionColumns = partitionColumns,
           protocol = transactionLog.getProtocol(),
           metadataConfig = Map.empty,
           metrics = NativeFilteringMetrics(files.size, files.size, files.size, files.size, 0, 0)
