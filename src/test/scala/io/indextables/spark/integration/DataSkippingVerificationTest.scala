@@ -29,9 +29,17 @@ import org.apache.hadoop.fs.Path
 import io.indextables.spark.core.{
   IndexTables4SparkInputPartition,
   IndexTables4SparkMultiSplitInputPartition,
-  IndexTables4SparkScan
+  IndexTables4SparkScan,
+  IndexTables4SparkScanBuilder
 }
-import io.indextables.spark.transaction.{AddAction, NativeTransactionLog, TransactionLogFactory, TransactionLogInterface}
+import io.indextables.spark.transaction.{
+  AddAction,
+  MetadataAction,
+  NativeTransactionLog,
+  ProtocolAction,
+  TransactionLogFactory,
+  TransactionLogInterface
+}
 import io.indextables.spark.TestBase
 import org.scalatest.BeforeAndAfterEach
 
@@ -120,6 +128,29 @@ class DataSkippingVerificationTest extends TestBase with BeforeAndAfterEach {
     partitionReads shouldBe 0
     planWithHint(Seq("id")) shouldBe Seq("high.tnt4s")
     partitionReads shouldBe 1
+  }
+
+  test("scan builder does not read protocol and metadata through separate snapshot lookups") {
+    transactionLog.addFile(
+      createAddActionWithStats("all.tnt4s", minValues = Map("id" -> "1"), maxValues = Map("id" -> "10"))
+    )
+    val options = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
+    var separateSnapshotReads = 0
+    val log = new NativeTransactionLog(testTablePath, options) {
+      override def getMetadata(): MetadataAction = {
+        separateSnapshotReads += 1
+        super.getMetadata()
+      }
+
+      override def getProtocol(): ProtocolAction = {
+        separateSnapshotReads += 1
+        super.getProtocol()
+      }
+    }
+    val builder = new IndexTables4SparkScanBuilder(spark, log, transactionLog.getSchema().get, options, Map.empty)
+    builder.pushFilters(Array(IsNotNull("name")))
+    extractPaths(builder.build().toBatch.planInputPartitions()) shouldBe Seq("all.tnt4s")
+    separateSnapshotReads shouldBe 0
   }
 
   test("data skipping should reduce scanned partitions with EqualTo filter") {
