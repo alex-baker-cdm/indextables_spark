@@ -31,7 +31,7 @@ import io.indextables.spark.core.{
   IndexTables4SparkMultiSplitInputPartition,
   IndexTables4SparkScan
 }
-import io.indextables.spark.transaction.{AddAction, TransactionLogFactory, TransactionLogInterface}
+import io.indextables.spark.transaction.{AddAction, NativeTransactionLog, TransactionLogFactory, TransactionLogInterface}
 import io.indextables.spark.TestBase
 import org.scalatest.BeforeAndAfterEach
 
@@ -54,6 +54,34 @@ class DataSkippingVerificationTest extends TestBase with BeforeAndAfterEach {
     )
 
     transactionLog.initialize(schema)
+  }
+
+  test("unfiltered native scan plans from the Arrow response without separate metadata reads") {
+    transactionLog.addFile(createAddActionWithStats("all.tnt4s", minValues = Map("id" -> "1"), maxValues = Map("id" -> "10")))
+    val options = new CaseInsensitiveStringMap(Map.empty[String, String].asJava)
+    var metadataReads = 0
+    val log = new NativeTransactionLog(testTablePath, options) {
+      override def getPartitionColumns(): Seq[String] = {
+        metadataReads += 1
+        super.getPartitionColumns()
+      }
+
+      override def getSchema(): Option[StructType] = {
+        metadataReads += 1
+        super.getSchema()
+      }
+    }
+    val projection = StructType(Seq(StructField("name", StringType, false)))
+    val scan = new IndexTables4SparkScan(spark, log, projection, Array.empty, options, config = Map.empty)
+    val partitions = scan.planInputPartitions()
+
+    extractPaths(partitions) shouldBe Seq("all.tnt4s")
+    partitions.foreach {
+      case p: IndexTables4SparkInputPartition      => p.fullTableSchema.fieldNames.toSeq should contain("id")
+      case p: IndexTables4SparkMultiSplitInputPartition => p.fullTableSchema.fieldNames.toSeq should contain("id")
+      case other => fail(s"Unexpected partition: ${other.getClass}")
+    }
+    metadataReads shouldBe 0
   }
 
   test("data skipping should reduce scanned partitions with EqualTo filter") {
