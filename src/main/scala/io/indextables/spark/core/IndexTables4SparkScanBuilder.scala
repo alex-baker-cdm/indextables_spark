@@ -59,7 +59,12 @@ import io.indextables.spark.filters.{
   MixedSparkFilter
 }
 import io.indextables.spark.sql.TableRootUtils
-import io.indextables.spark.transaction.{DocMappingMetadata, EnhancedTransactionLogCache, TransactionLogInterface}
+import io.indextables.spark.transaction.{
+  DocMappingMetadata,
+  EnhancedTransactionLogCache,
+  NativeTransactionLog,
+  TransactionLogInterface
+}
 import io.indextables.spark.util.ProtocolNormalizer
 import org.slf4j.LoggerFactory
 
@@ -93,8 +98,18 @@ class IndexTables4SparkScanBuilder(
   // Bucket aggregation state (DateHistogram, Histogram, Range)
   private var _bucketConfig: Option[BucketAggregationConfig] = None
 
-  private lazy val tableMetadata = transactionLog.getMetadata()
-  private lazy val unfilteredFiles = transactionLog.listFiles()
+  private lazy val nativeSnapshot = transactionLog match {
+    case log: NativeTransactionLog => log.readSnapshot()
+    case _                         => None
+  }
+  private lazy val tableMetadata = transactionLog match {
+    case log: NativeTransactionLog => log.metadataFromSnapshot(nativeSnapshot)
+    case _                         => transactionLog.getMetadata()
+  }
+  private lazy val unfilteredFiles = transactionLog match {
+    case log: NativeTransactionLog => log.listFilesForPlanning(nativeSnapshot)
+    case _                         => transactionLog.listFiles()
+  }
 
   // Inject companion mode config from transaction log metadata (lazy, computed once).
   // Resolves credentials for parquet file access on the driver so executors can use them.
@@ -698,7 +713,8 @@ class IndexTables4SparkScanBuilder(
           indexQueryFilters,
           effectiveUnsupportedFilters.iterator.filter { filter =>
             deferredTimestampRangeValue(filter).exists(_.isInstanceOf[java.sql.Timestamp])
-          }.toVector
+          }.toVector,
+          partitionColumnsHint = if (effectiveFilters.nonEmpty) partitionColumnsFromMetadata() else None
         )
     }
 
@@ -2411,12 +2427,15 @@ class IndexTables4SparkScanBuilder(
 
   /** Get partition columns from the transaction log metadata. */
   private def getPartitionColumns(): Set[String] =
+    partitionColumnsFromMetadata().map(_.toSet).getOrElse(Set.empty)
+
+  private def partitionColumnsFromMetadata(): Option[Seq[String]] =
     try {
-      tableMetadata.partitionColumns.toSet
+      Some(tableMetadata.partitionColumns)
     } catch {
       case e: Exception =>
         logger.debug(s"PARTITION COLUMNS: Failed to get partition columns from transaction log: ${e.getMessage}")
-        Set.empty
+        None
     }
 
   /**
