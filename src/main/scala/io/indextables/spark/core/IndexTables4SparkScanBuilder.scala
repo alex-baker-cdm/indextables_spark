@@ -1280,11 +1280,10 @@ class IndexTables4SparkScanBuilder(
   private lazy val isCompanionMode: Boolean =
     effectiveConfig.contains("spark.indextables.companion.parquetTableRoot")
 
+  private lazy val unfilteredSplits = transactionLog.listFiles()
+
   private lazy val hasParquetOnlyCompanionSplits: Boolean =
-    isCompanionMode &&
-      transactionLog
-        .listFilesWithAllFilters(Seq.empty, Seq.empty)
-        .exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
+    isCompanionMode && unfilteredSplits.exists(_.companionFastFieldMode.contains("PARQUET_ONLY"))
 
   // Configuration helpers for string pattern filter pushdown
   // Helper to get config value from both options (reader options) and config (session config)
@@ -1693,8 +1692,7 @@ class IndexTables4SparkScanBuilder(
   private def createTantivySchemaForValidation(): io.indextables.tantivy4java.core.Schema = {
     import io.indextables.tantivy4java.core.Schema
 
-    val files = transactionLog.listFiles()
-    val docMappingJson = files.headOption.flatMap(_.docMappingJson).getOrElse {
+    val docMappingJson = unfilteredSplits.headOption.flatMap(_.docMappingJson).getOrElse {
       throw new IllegalStateException(
         "No docMappingJson available in transaction log. Cannot validate IndexQuery syntax."
       )
@@ -2435,8 +2433,7 @@ class IndexTables4SparkScanBuilder(
 
   private def computeDocMappingMetadata(): DocMappingMetadata =
     try {
-      val existingFiles       = transactionLog.listFiles()
-      val firstWithDocMapping = existingFiles.find(_.docMappingJson.isDefined)
+      val firstWithDocMapping = unfilteredSplits.find(_.docMappingJson.isDefined)
       firstWithDocMapping match {
         case Some(addAction) =>
           EnhancedTransactionLogCache.getDocMappingMetadata(addAction)
