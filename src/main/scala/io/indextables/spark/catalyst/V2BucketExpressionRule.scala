@@ -17,7 +17,7 @@
 
 package io.indextables.spark.catalyst
 
-import java.util.WeakHashMap
+import java.util.{HashMap, UUID, WeakHashMap}
 
 import scala.collection.mutable
 
@@ -26,7 +26,9 @@ import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, LogicalPlan, Subq
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
 import org.apache.spark.sql.types.{DoubleType, StringType, TimestampType}
+import org.apache.spark.sql.util.CaseInsensitiveStringMap
 
+import io.indextables.spark.core.IndexTables4SparkScanBuilder
 import io.indextables.spark.expressions.{
   BucketAggregationConfig,
   DateHistogramConfig,
@@ -58,44 +60,17 @@ object V2BucketExpressionRule extends Rule[LogicalPlan] {
 
   private val logger = LoggerFactory.getLogger(V2BucketExpressionRule.getClass)
 
-  // Storage for bucket configurations keyed by relation object
-  // Using WeakHashMap so configs are automatically GC'd when relations are no longer referenced
-  private val bucketConfigStorage = new WeakHashMap[DataSourceV2Relation, BucketAggregationConfig]()
+  private val bucketConfigStorage = new WeakHashMap[CaseInsensitiveStringMap, BucketAggregationConfig]()
 
-  // Track which relation ID the current bucket config was set for
-  // This helps detect when we're in a new query vs same query different optimization pass
-  private val currentBucketConfigRelationId: ThreadLocal[Option[Int]] = ThreadLocal.withInitial(() => None)
-
-  // Special marker prefix for bucket group columns
-  val BUCKET_GROUP_MARKER = "__bucket_group__"
-
-  /** Retrieve stored bucket configuration for a relation. */
-  def getBucketConfig(relation: DataSourceV2Relation): Option[BucketAggregationConfig] =
+  /** Retrieve the bucket configuration for this scan's options. */
+  def getBucketConfig(options: CaseInsensitiveStringMap): Option[BucketAggregationConfig] =
     bucketConfigStorage.synchronized {
-      Option(bucketConfigStorage.get(relation))
+      Option(bucketConfigStorage.get(options))
     }
 
-  /** Retrieve stored bucket configuration by relation hash code (deprecated, kept for compatibility). */
-  def getBucketConfigByHash(relationHashCode: Int): Option[BucketAggregationConfig] =
+  private def storeBucketConfig(options: CaseInsensitiveStringMap, config: BucketAggregationConfig): Unit =
     bucketConfigStorage.synchronized {
-      // Search for matching relation by hash code (slower but maintains compatibility)
-      import scala.jdk.CollectionConverters._
-      bucketConfigStorage.asScala.collectFirst {
-        case (rel, config) if System.identityHashCode(rel) == relationHashCode => config
-      }
-    }
-
-  /** Store bucket configuration for a relation. */
-  def storeBucketConfig(relation: DataSourceV2Relation, config: BucketAggregationConfig): Unit =
-    bucketConfigStorage.synchronized {
-      logger.debug(s"V2BucketExpressionRule: Storing bucket config for relation ${System.identityHashCode(relation)}: ${config.description}")
-      bucketConfigStorage.put(relation, config)
-    }
-
-  /** Clear bucket configuration for a relation. */
-  def clearBucketConfig(relation: DataSourceV2Relation): Unit =
-    bucketConfigStorage.synchronized {
-      bucketConfigStorage.remove(relation)
+      bucketConfigStorage.put(options, config)
     }
 
   override def apply(plan: LogicalPlan): LogicalPlan = {
@@ -140,6 +115,13 @@ object V2BucketExpressionRule extends Rule[LogicalPlan] {
               // Extract bucket config and field reference
               val (bucketConfig, fieldRef) = extractBucketConfig(bucketExpr)
 
+              val bucketOptions = new HashMap[String, String](relation.options.asCaseSensitiveMap())
+              bucketOptions.put("indextables.internal.bucketQueryId", UUID.randomUUID().toString)
+              val bucketRelation = relation.copy(options = new CaseInsensitiveStringMap(bucketOptions))
+              val bucketChild = child.transformDown {
+                case rel: DataSourceV2Relation if rel eq relation => bucketRelation
+              }
+
               // Transform the aggregate to use the field reference instead of bucket expression
               val transformedGrouping = groupingExpressions.map(expr => transformBucketExpression(expr, fieldRef))
 
@@ -163,19 +145,19 @@ object V2BucketExpressionRule extends Rule[LogicalPlan] {
               val newArgs = Array[AnyRef](
                 transformedGrouping,    // Replace groupingExpressions (position 0)
                 transformedAggExprs,    // Replace aggregateExpressions (position 1)
-                child                   // Keep child (position 2)
+                bucketChild             // Replace child (position 2)
               ) ++ originalArgs.drop(3) // Preserve any additional args (e.g., hint in Spark 4.x)
               val transformedAgg = agg.makeCopy(newArgs).asInstanceOf[Aggregate]
 
               // Only store bucket config AFTER successful transformation
               // This prevents stale configs from polluting subsequent queries if transformation fails
-              storeBucketConfig(relation, bucketConfig)
+              storeBucketConfig(bucketRelation.options, bucketConfig)
 
               // CRITICAL: Also set the current relation in ThreadLocal for ScanBuilder to retrieve
               // This is the same pattern used by V2IndexQueryExpressionRule
-              import io.indextables.spark.core.IndexTables4SparkScanBuilder
-              IndexTables4SparkScanBuilder.setCurrentRelation(relation)
-              logger.info(s"V2BucketExpressionRule: Stored bucket config and set current relation: ${System.identityHashCode(relation)}")
+              IndexTables4SparkScanBuilder.clearCurrentRelationIfDifferent(Some(bucketRelation))
+              IndexTables4SparkScanBuilder.setCurrentRelation(bucketRelation)
+              logger.info(s"V2BucketExpressionRule: Stored bucket config and set current relation: ${System.identityHashCode(bucketRelation)}")
 
               transformedAgg
 

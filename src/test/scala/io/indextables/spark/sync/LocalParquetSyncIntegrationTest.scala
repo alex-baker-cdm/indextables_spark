@@ -23,10 +23,13 @@ import java.sql.{Date, Timestamp}
 
 import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.functions.{avg, col, count, sum}
+import org.apache.spark.sql.sources.{Filter, GreaterThanOrEqual}
+import org.apache.spark.sql.util.CaseInsensitiveStringMap
 
 import org.apache.hadoop.fs.Path
 
-import io.indextables.spark.transaction.TransactionLogFactory
+import io.indextables.spark.core.IndexTables4SparkScanBuilder
+import io.indextables.spark.transaction.{AddAction, NativeTransactionLog, TransactionLogFactory}
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterAll
@@ -377,6 +380,241 @@ class LocalParquetSyncIntegrationTest
         spark.sql(query + " AND ts < TIMESTAMP '2026-01-15'").collect().map(_.getInt(0)).toSet shouldBe Set(2)
       } finally
         spark.catalog.dropTempView("companion_timestamp_range")
+    }
+  }
+
+  test("dated companion scans reuse one unfiltered split listing and match partitioned Parquet") {
+    for (initialMode <- Seq("HYBRID", "PARQUET_ONLY")) {
+      withClue(s"Initial mode $initialMode: ") {
+        withTempPath { tempDir =>
+          val parquetPath = new File(tempDir, "partitioned_range_data").getAbsolutePath
+          val indexPath   = new File(tempDir, "partitioned_range_index").getAbsolutePath
+          val options     = new CaseInsensitiveStringMap(java.util.Collections.emptyMap[String, String]())
+          val index       = new Path(indexPath)
+
+          def appendRows(firstId: Long, region: String): Unit =
+            spark
+              .sql(
+                s"""SELECT id, '$region' AS region, 'processor timeout' AS message,
+                   |  CASE WHEN id = $firstId THEN TIMESTAMP '2026-01-13'
+                   |       ELSE TIMESTAMP '2026-01-14' END AS ts
+                   |FROM range($firstId, ${firstId + 2})""".stripMargin
+              )
+              .coalesce(1)
+              .write
+              .mode("append")
+              .partitionBy("region")
+              .parquet(parquetPath)
+
+          def sync(mode: String): Unit =
+            spark
+              .sql(
+                s"BUILD INDEXTABLES COMPANION FOR PARQUET '$parquetPath' INDEXING MODES ('message':'text') " +
+                  s"FASTFIELDS MODE $mode AT LOCATION '$indexPath'"
+              )
+              .collect()(0)
+              .getString(2) shouldBe "success"
+
+          appendRows(0, "east")
+          sync(initialMode)
+          if (initialMode == "PARQUET_ONLY") {
+            appendRows(2, "west")
+            sync("HYBRID")
+          }
+
+          val raw = spark.read.parquet(parquetPath)
+          val indexed = spark.read
+            .format(io.indextables.spark.TestBase.INDEXTABLES_FORMAT)
+            .load(indexPath)
+          raw.createOrReplaceTempView("raw_partitioned_range")
+          indexed.createOrReplaceTempView("indexed_partitioned_range")
+          try {
+            for (region <- Seq("east", "west")) {
+              val scope = s"region = '$region' AND ts >= TIMESTAMP '2026-01-14' ORDER BY id"
+              val expected = spark.sql(
+                s"SELECT id FROM raw_partitioned_range WHERE message LIKE '%processor timeout%' AND $scope"
+              ).collect().toSeq
+              spark.sql(
+                s"""SELECT id FROM indexed_partitioned_range WHERE message INDEXQUERY '"processor timeout"' AND $scope"""
+              ).collect().toSeq shouldBe expected
+            }
+          } finally {
+            spark.catalog.dropTempView("raw_partitioned_range")
+            spark.catalog.dropTempView("indexed_partitioned_range")
+          }
+
+          class CountingTransactionLog extends NativeTransactionLog(index, options) {
+            var listings = 0
+
+            override def listFiles(): Seq[AddAction] = {
+              listings += 1
+              super.listFiles()
+            }
+
+            override def listFilesWithAllFilters(
+              partitionFilters: Seq[Filter],
+              dataFilters: Seq[Filter]
+            ): Seq[AddAction] = {
+              listings += 1
+              super.listFilesWithAllFilters(partitionFilters, dataFilters)
+            }
+          }
+          val transactionLog = new CountingTransactionLog
+          try {
+            val modes = transactionLog.listFiles().flatMap(_.companionFastFieldMode).toSet
+            modes shouldBe Set(initialMode, "HYBRID")
+            transactionLog.listings = 0
+            val builder = new IndexTables4SparkScanBuilder(spark, transactionLog, indexed.schema, options, Map.empty)
+            val filters = Array[Filter](GreaterThanOrEqual("ts", Timestamp.valueOf("2026-01-14 00:00:00")))
+            val residuals = builder.pushFilters(filters)
+            residuals.toSeq shouldBe (if (initialMode == "PARQUET_ONLY") filters.toSeq else Seq.empty)
+            builder.build()
+            transactionLog.listings shouldBe 1
+          } finally
+            transactionLog.close()
+        }
+      }
+    }
+  }
+
+  private def withTimestampRangeCompanion(run: => Unit): Unit =
+    withTempPath { tempDir =>
+      val parquetPath = new File(tempDir, "parquet_timestamp_candidates").getAbsolutePath
+      val indexPath   = new File(tempDir, "companion_timestamp_candidates").getAbsolutePath
+      spark
+        .sql(
+          """SELECT id, 'processor timeout' AS message,
+            |  CASE WHEN id = 0 THEN TIMESTAMP '2026-01-13 00:00:00'
+            |       ELSE TIMESTAMP '2026-01-14 00:00:00' + id * INTERVAL 1 SECOND END AS ts
+            |FROM range(252)""".stripMargin
+        )
+        .coalesce(1)
+        .write
+        .parquet(parquetPath)
+      spark
+        .sql(
+          s"BUILD INDEXTABLES COMPANION FOR PARQUET '$parquetPath' INDEXING MODES ('message':'text') " +
+            s"FASTFIELDS MODE PARQUET_ONLY AT LOCATION '$indexPath'"
+        )
+        .collect()(0)
+        .getString(2) shouldBe "success"
+      spark.read.parquet(parquetPath).createOrReplaceTempView("raw_timestamp_candidates")
+      spark.read
+        .format(io.indextables.spark.TestBase.INDEXTABLES_FORMAT)
+        .load(indexPath)
+        .createOrReplaceTempView("indexed_timestamp_candidates")
+      try run
+      finally {
+        spark.catalog.dropTempView("raw_timestamp_candidates")
+        spark.catalog.dropTempView("indexed_timestamp_candidates")
+      }
+    }
+
+  test("PARQUET_ONLY timestamp residual should not lose matches to the default candidate cap") {
+    withTimestampRangeCompanion {
+      val expected = spark
+        .sql(
+          """SELECT id FROM raw_timestamp_candidates
+            |WHERE message LIKE '%processor timeout%' AND ts >= TIMESTAMP '2026-01-14'""".stripMargin
+        )
+        .collect()
+        .map(_.getLong(0))
+        .toSet
+      expected.size shouldBe 251
+      val actual = spark
+        .sql(
+          """SELECT id FROM indexed_timestamp_candidates
+            |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'""".stripMargin
+        )
+        .collect()
+        .map(_.getLong(0))
+        .toSet
+      actual.size shouldBe expected.size
+      actual shouldBe expected
+      val limited = spark
+        .sql(
+          """SELECT id FROM indexed_timestamp_candidates
+            |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'
+            |LIMIT 251""".stripMargin
+        )
+        .collect()
+        .map(_.getLong(0))
+        .toSet
+      limited shouldBe expected
+    }
+  }
+
+  test("PARQUET_ONLY date histogram with a timestamp residual should match Parquet hour buckets") {
+    withTimestampRangeCompanion {
+      val expected = spark
+        .sql(
+          """SELECT date_trunc('hour', ts) AS bucket, COUNT(*) FROM raw_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY date_trunc('hour', ts)""".stripMargin
+        )
+        .collect()
+        .toSeq
+      expected.map(_.getLong(1)) shouldBe Seq(251L)
+      val actual = spark
+        .sql(
+          """SELECT indextables_date_histogram(ts, '1h') AS bucket, COUNT(*) FROM indexed_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY indextables_date_histogram(ts, '1h')""".stripMargin
+        )
+        .collect()
+        .toSeq
+      actual.size shouldBe expected.size
+      actual shouldBe expected
+      spark
+        .sql(
+          """SELECT indextables_date_histogram(ts, '1h') AS bucket, COUNT(*) FROM indexed_timestamp_candidates
+            |WHERE message INDEXQUERY '"processor timeout"' AND ts >= TIMESTAMP '2026-01-14'
+            |GROUP BY indextables_date_histogram(ts, '1h')""".stripMargin
+        )
+        .collect()
+        .toSeq shouldBe expected
+      spark
+        .sql("SELECT id FROM indexed_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'")
+        .collect()
+        .map(_.getLong(0))
+        .toSet shouldBe (1L to 251L).toSet
+    }
+  }
+
+  test("PARQUET_ONLY timestamp row scan should be independent of a histogram union branch") {
+    withTimestampRangeCompanion {
+      val expected = spark
+        .sql(
+          """SELECT 'rows' AS branch, id AS value FROM raw_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'
+            |UNION ALL
+            |SELECT 'bucket' AS branch, COUNT(*) AS value FROM raw_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY date_trunc('hour', ts)""".stripMargin
+        )
+        .collect()
+        .toSeq
+        .groupBy(_.getString(0))
+        .map { case (branch, rows) => branch -> rows.map(_.getLong(1)).sorted }
+      val actual = spark
+        .sql(
+          """SELECT 'rows' AS branch, id AS value FROM indexed_timestamp_candidates WHERE ts >= TIMESTAMP '2026-01-14'
+            |UNION ALL
+            |SELECT 'bucket' AS branch, COUNT(*) AS value FROM indexed_timestamp_candidates
+            |WHERE ts >= TIMESTAMP '2026-01-14' GROUP BY indextables_date_histogram(ts, '1h')""".stripMargin
+        )
+        .collect()
+        .toSeq
+        .groupBy(_.getString(0))
+        .map { case (branch, rows) => branch -> rows.map(_.getLong(1)).sorted }
+      actual.map { case (branch, rows) => branch -> rows.size } shouldBe
+        expected.map { case (branch, rows) => branch -> rows.size }
+      actual shouldBe expected
+    }
+  }
+
+  test("PARQUET_ONLY unfiltered fast scan should keep its cap after a timestamp residual scan") {
+    withTimestampRangeCompanion {
+      val unfiltered = "SELECT id FROM indexed_timestamp_candidates"
+      spark.sql(unfiltered).collect().length shouldBe 250
+      spark.sql(s"$unfiltered WHERE ts >= TIMESTAMP '2026-01-14'").collect().length shouldBe 251
+      spark.sql(unfiltered).collect().length shouldBe 250
     }
   }
 
