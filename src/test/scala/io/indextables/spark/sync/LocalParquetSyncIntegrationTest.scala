@@ -23,10 +23,13 @@ import java.sql.{Date, Timestamp}
 
 import org.apache.spark.sql.{Row, SparkSession}
 import org.apache.spark.sql.functions.{avg, col, count, sum}
+import org.apache.spark.sql.sources.{Filter, GreaterThanOrEqual}
+import org.apache.spark.sql.util.CaseInsensitiveStringMap
 
 import org.apache.hadoop.fs.Path
 
-import io.indextables.spark.transaction.TransactionLogFactory
+import io.indextables.spark.core.IndexTables4SparkScanBuilder
+import io.indextables.spark.transaction.{AddAction, NativeTransactionLog, TransactionLogFactory}
 import org.scalatest.funsuite.AnyFunSuite
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.BeforeAndAfterAll
@@ -377,6 +380,100 @@ class LocalParquetSyncIntegrationTest
         spark.sql(query + " AND ts < TIMESTAMP '2026-01-15'").collect().map(_.getInt(0)).toSet shouldBe Set(2)
       } finally
         spark.catalog.dropTempView("companion_timestamp_range")
+    }
+  }
+
+  test("dated companion scans reuse one unfiltered split listing and match partitioned Parquet") {
+    for (initialMode <- Seq("HYBRID", "PARQUET_ONLY")) {
+      withClue(s"Initial mode $initialMode: ") {
+        withTempPath { tempDir =>
+          val parquetPath = new File(tempDir, "partitioned_range_data").getAbsolutePath
+          val indexPath   = new File(tempDir, "partitioned_range_index").getAbsolutePath
+          val options     = new CaseInsensitiveStringMap(java.util.Collections.emptyMap[String, String]())
+          val index       = new Path(indexPath)
+
+          def appendRows(firstId: Long, region: String): Unit =
+            spark
+              .sql(
+                s"""SELECT id, '$region' AS region, 'processor timeout' AS message,
+                   |  CASE WHEN id = $firstId THEN TIMESTAMP '2026-01-13'
+                   |       ELSE TIMESTAMP '2026-01-14' END AS ts
+                   |FROM range($firstId, ${firstId + 2})""".stripMargin
+              )
+              .coalesce(1)
+              .write
+              .mode("append")
+              .partitionBy("region")
+              .parquet(parquetPath)
+
+          def sync(mode: String): Unit =
+            spark
+              .sql(
+                s"BUILD INDEXTABLES COMPANION FOR PARQUET '$parquetPath' INDEXING MODES ('message':'text') " +
+                  s"FASTFIELDS MODE $mode AT LOCATION '$indexPath'"
+              )
+              .collect()(0)
+              .getString(2) shouldBe "success"
+
+          appendRows(0, "east")
+          sync(initialMode)
+          if (initialMode == "PARQUET_ONLY") {
+            appendRows(2, "west")
+            sync("HYBRID")
+          }
+
+          val raw = spark.read.parquet(parquetPath)
+          val indexed = spark.read
+            .format(io.indextables.spark.TestBase.INDEXTABLES_FORMAT)
+            .load(indexPath)
+          raw.createOrReplaceTempView("raw_partitioned_range")
+          indexed.createOrReplaceTempView("indexed_partitioned_range")
+          try {
+            for (region <- Seq("east", "west")) {
+              val scope = s"region = '$region' AND ts >= TIMESTAMP '2026-01-14' ORDER BY id"
+              val expected = spark.sql(
+                s"SELECT id FROM raw_partitioned_range WHERE message LIKE '%processor timeout%' AND $scope"
+              ).collect().toSeq
+              spark.sql(
+                s"""SELECT id FROM indexed_partitioned_range WHERE message INDEXQUERY '"processor timeout"' AND $scope"""
+              ).collect().toSeq shouldBe expected
+            }
+          } finally {
+            spark.catalog.dropTempView("raw_partitioned_range")
+            spark.catalog.dropTempView("indexed_partitioned_range")
+          }
+
+          class CountingTransactionLog extends NativeTransactionLog(index, options) {
+            var listings = 0
+
+            override def listFiles(): Seq[AddAction] = {
+              listings += 1
+              super.listFiles()
+            }
+
+            override def listFilesWithAllFilters(
+              partitionFilters: Seq[Filter],
+              dataFilters: Seq[Filter]
+            ): Seq[AddAction] = {
+              listings += 1
+              super.listFilesWithAllFilters(partitionFilters, dataFilters)
+            }
+          }
+          val transactionLog = new CountingTransactionLog
+          try {
+            val modes = transactionLog.listFiles().flatMap(_.companionFastFieldMode).toSet
+            modes shouldBe Set(initialMode, "HYBRID")
+            transactionLog.listings = 0
+            val builder = new IndexTables4SparkScanBuilder(spark, transactionLog, indexed.schema, options, Map.empty)
+            val filters = Array[Filter](GreaterThanOrEqual("ts", Timestamp.valueOf("2026-01-14 00:00:00")))
+            val residuals = builder.pushFilters(filters)
+            residuals.toSeq shouldBe (if (initialMode == "PARQUET_ONLY") filters.toSeq else Seq.empty)
+            builder.build()
+            transactionLog.listings shouldBe 1
+          } finally
+            transactionLog.close()
+        }
+      }
     }
   }
 
