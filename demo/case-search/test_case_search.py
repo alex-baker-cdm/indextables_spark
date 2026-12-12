@@ -52,6 +52,18 @@ class CaseSearchTest(unittest.TestCase):
         engine.search_frame.assert_called_once_with("companion", "bank route rejected",
                                                    day="2026-01-15", product="bank")
 
+    def test_raw_parity_sorts_collected_ids_without_a_spark_sort(self):
+        engine = Mock()
+        engine.uri = "s3://example/staging/payment-events/v1"
+        engine.spark.sql.return_value.collect.return_value = [
+            SimpleNamespace(event_id=3), SimpleNamespace(event_id=1), SimpleNamespace(event_id=3),
+            SimpleNamespace(event_id=None),
+        ]
+
+        self.assertEqual(SparkEngine.raw_parity(engine), [(None,), (1,), (3,), (3,)])
+        query = engine.spark.sql.call_args.args[0]
+        self.assertNotRegex(query, r"(?i)\bORDER\s+BY\b")
+
     def test_router_candidate_does_not_change_base(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "candidate.yaml"
