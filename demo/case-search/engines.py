@@ -371,11 +371,13 @@ class SparkEngine:
 
     def raw_parity(self):
         self.spark.read.parquet(f"s3a://{self.uri[5:]}/data").createOrReplaceTempView("raw_events")
-        return [(row.event_id,) for row in self.spark.sql("""
+        rows = self.spark.sql("""
             SELECT event_id FROM raw_events WHERE message LIKE '%processor timeout%'
             AND product = 'card' AND ts >= TIMESTAMP '2026-01-14' AND ts < TIMESTAMP '2026-01-15'
-            ORDER BY event_id
-        """).collect()]
+        """).collect()
+        event_ids = sorted((row.event_id for row in rows),
+                           key=lambda event_id: (event_id is not None, event_id))
+        return [(event_id,) for event_id in event_ids]
 
     def indexed_parity(self, mode, fastfields):
         return self.query(mode, "processor timeout", day="2026-01-14", product="card", fastfields=fastfields)
