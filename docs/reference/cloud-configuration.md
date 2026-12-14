@@ -19,6 +19,21 @@ spark.indextables.s3.maxConcurrency: 4 (parallel uploads)
 spark.indextables.s3.partSize: "64M"
 ```
 
+### Diagnosing companion row-location read failures
+
+In tantivy4java 0.34.4, `Failed to load __pq fields for segment N` during streaming startup
+does not include the native cause. It can mean that an S3 range read failed or that the
+split's row-location columns could not be opened. For an S3 split, IndexTables logs this
+opaque failure and retries startup once, before emitting any rows. If the second attempt
+fails, the query still fails; it does not skip the split.
+
+To investigate in an isolated executor or staging reproduction, set `TANTIVY4JAVA_DEBUG=1`
+before the process starts. Look for the Quickwit `get_slice range` and `get_slice error occurred`
+messages around the failure. If available, correlate the HTTP status and S3 request ID with
+S3 logs; concurrent reads can interleave the native messages. **Native debug output can
+contain credentials.** Do not enable it in a shared production log stream or publish raw
+output. Share only sanitised excerpts.
+
 ---
 
 ## Azure Configuration

@@ -45,8 +45,24 @@ import io.indextables.spark.metrics.{
 import io.indextables.spark.search.SplitSearchEngine
 import io.indextables.spark.sync.DistributedSourceScanner
 import io.indextables.spark.transaction.AddAction
+import io.indextables.spark.util.ProtocolNormalizer
 import io.indextables.tantivy4java.split.SplitSearcher
 import org.slf4j.LoggerFactory
+
+private[core] object RowLocationStreamingStart {
+  private val logger        = LoggerFactory.getLogger(classOf[ColumnarPartitionReader])
+  private val opaquePqError = "Failed to start streaming retrieval: Failed to load __pq fields for segment [0-9]+".r
+
+  def apply[T](splitPath: String)(start: => T): T =
+    try start
+    catch {
+      case error: RuntimeException
+          if ProtocolNormalizer.isS3Path(splitPath) &&
+            Option(error.getMessage).exists(message => opaquePqError.pattern.matcher(message).matches()) =>
+        logger.warn(s"Retrying streaming startup once for $splitPath: ${error.getMessage} (native cause unavailable)")
+        start
+    }
+}
 
 /**
  * Columnar partition reader for all split types using Arrow FFI streaming.
@@ -180,10 +196,12 @@ class ColumnarPartitionReader(
       val safeTypeHints = if (typeHints != null) typeHints else Array.empty[String]
 
       val sessionStartT0 = System.nanoTime()
-      streamingSession = if (typeHints != null || maxDocs > 0) {
-        searcher.startStreamingRetrieval(queryAstJson, dataFieldNames, safeTypeHints, maxDocs)
-      } else {
-        searcher.startStreamingRetrieval(queryAstJson, dataFieldNames: _*)
+      streamingSession = RowLocationStreamingStart(ctx.filePath) {
+        if (typeHints != null || maxDocs > 0) {
+          searcher.startStreamingRetrieval(queryAstJson, dataFieldNames, safeTypeHints, maxDocs)
+        } else {
+          searcher.startStreamingRetrieval(queryAstJson, dataFieldNames: _*)
+        }
       }
       pipelineMetrics.streamingSessionStartNs = System.nanoTime() - sessionStartT0
 
